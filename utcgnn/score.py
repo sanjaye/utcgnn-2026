@@ -39,8 +39,10 @@ from .reporting import log_markdown
 MIN_SETS = 5
 METRICS = ('mae_games', 'mae_share', 'rmse_games', 'cold_mae_games', 'total_spearman', 'per_set_spearman')
 # Every Task 2 run writes a metrics.json with a 'rows' entry; the summary table reads them all.
-SCORE_RUNS = ('artifacts/score_baselines', 'artifacts/xgboost_score',
-              'artifacts/hetero_rgcn_score', 'artifacts/hetero_sage_score', 'artifacts/hetero_gat_score')
+# Player–set GNN runs: binomial (_score) and 14-class (_score_class), with base or extra features.
+SCORE_RUNS = ('artifacts/score_baselines', 'artifacts/xgboost_score', 'artifacts/score_class_baselines',
+              *(f'artifacts/hetero_{kind}{extra}_score{form}' for form in ('', '_class') for extra in ('', '_ntrp_weather')
+                for kind in ('rgcn', 'sage', 'gat')))
 
 
 def score_targets(matches, groups):
@@ -129,13 +131,19 @@ def summarize(results):
 
 
 def save_score_outputs(out, targets, preds, player_ids, standings_model=None):
-    """{split}_predictions.csv (one predicted-share column per model) and {split}_standings.csv."""
+    """{split}_predictions.csv (one predicted-share column per model) and {split}_standings.csv.
+
+    standings_model: None (every column), one column name, or a list of column names.
+    """
     out = Path(out)
     for split, t in targets.items():
         pd.DataFrame({'match_id': t['ids'], 'session': t['session'], 'team_a_score': t['a'].astype(int),
                       'team_b_score': (t['games'] - t['a']).astype(int), 'share': t['share'],
                       'cold_start': t['cold'], **preds[split]}).to_csv(out / f'{split}_predictions.csv', index=False)
-        columns = [standings_model] if standings_model else list(preds[split])
+        if standings_model is None:
+            columns = list(preds[split])
+        else:
+            columns = [standings_model] if isinstance(standings_model, str) else list(standings_model)
         table = None
         for name in columns:
             s = standings(t, preds[split][name], len(player_ids))

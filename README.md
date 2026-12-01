@@ -138,8 +138,17 @@ edge type (4 heads averaged, no attention dropout so the swap symmetry stays exa
 training) plus a learned self term per node type, so a player attends over its won/lost
 past sets instead of averaging them, and cold-start players keep their own features.
 Training is full-batch with validation-selected epochs, over five seeds
-by default; `--device auto` uses a GPU when available. Handedness, availability,
-self-rating and weather from the proposal are not in the data.
+by default; `--device auto` uses a GPU when available. Handedness, availability and
+self-rating from the proposal are not in the data.
+
+`train-hetero --extra-features` adds two outside sources. Player nodes get the USTA NTRP
+rating from `data/player_usta_ratings.xlsx` (0 when missing) and a `has_ntrp` flag. Past-set
+and target nodes get the 8 AM temperature, relative humidity and wind speed for their date
+from `data/la_weather_hourly/` (written by `pull_weather.py` from the Open-Meteo archive).
+Weather is on both set node types, so a player's embedding can relate past results to the
+conditions they were played in. The ratings are one snapshot per player (mostly year-end
+2025) used for every date, so training seasons see a rating from after the fact. Outputs
+go to `artifacts/hetero_<model>_ntrp_weather`.
 
 The separate `xgboost` command adds a gradient-boosted tree baseline on the same
 pre-session player features, splits and online protocol. Each team is summarized by
@@ -165,6 +174,17 @@ MAE in games (`utcgnn/score.py`). `score-baselines` fits a constant 0.5 and a bi
 logistic regression on the team feature differences; `xgboost --task score` uses
 `reg:logistic` on the Task 1 XGBoost features, tuned by MAE in games with date-grouped CV;
 `train-hetero --task score` trains the same player–set R-GCN and GraphSAGE.
+
+`train-hetero --task score-class` treats Task 2 as 14-class classification instead: which team
+wins and with which of the 7 possible set scores (6-0, 6-1, 6-2, 6-3, 6-4, 7-5, 7-6). The graph
+and encoders are unchanged; the readout g scores the A-wins classes from [h, h̃] and the B-wins
+classes from [h̃, h], so swapping the teams maps each class to its mirror (`utcgnn/score_class.py`).
+It is trained with cross-entropy and selected by validation class log loss. The expected game
+share from the class probabilities is scored with the same MAE and standings metrics, so these
+runs also appear in the Task 2 summary table.
+`score-class-baselines` fits a multinomial logistic regression and an XGBoost `multi:softprob`
+model on the same 14 classes and the same extra features, as non-graph baselines
+(`utcgnn/score_class_baselines.py`).
 
 A player's expected points over a split are the sum of their side's predicted share times
 the games in each of their sets. They are compared with performance-only standings (actual

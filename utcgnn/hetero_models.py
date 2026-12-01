@@ -20,6 +20,9 @@ Forward pass for one batch of match-date graphs:
        and logit = f(h) - f(h~), with the same small MLP f for both. Listing the teams
        the other way round exchanges h and h~, so the logit flips sign and
        P(A wins) = 1 - P(B wins) for any weights.
+       readout='class' (Task 2 as 14 classes, utcgnn/score_class.py) replaces f with g, which
+       reads both copies: A-wins logits g([h, h~]) and B-wins logits g([h~, h]), so swapping
+       the teams maps every class to its mirror class.
 """
 import torch
 from torch import nn
@@ -28,16 +31,22 @@ from torch_geometric.nn import GATv2Conv, HeteroConv, RGCNConv, SAGEConv
 from .hetero_data import EDGE_TYPES, NODE_FEATURES, NODE_TYPES
 
 KINDS = ('rgcn', 'sage', 'gat')
+READOUTS = ('binary', 'class')
 
 
 class PlayerSetGNN(nn.Module):
-    def __init__(self, kind='rgcn', hidden=32, layers=4, dropout=0.1, heads=4):
+    def __init__(self, kind='rgcn', hidden=32, layers=4, dropout=0.1, heads=4, feature_sizes=None,
+                 readout='binary', n_scores=7):
         super().__init__()
         if kind not in KINDS:
             raise ValueError(kind)
-        self.kind, self.dropout = kind, dropout
-        # Stage 1: per-node-type input layers (player 5, past_set 5, target 2 -> hidden).
-        self.encoders = nn.ModuleDict({t: nn.Linear(len(NODE_FEATURES[t]), hidden) for t in NODE_TYPES})
+        if readout not in READOUTS:
+            raise ValueError(readout)
+        self.kind, self.dropout, self.readout = kind, dropout, readout
+        # Stage 1: per-node-type input layers (player 5, past_set 5, target 2 -> hidden by
+        # default; feature_sizes overrides these when extra features are appended).
+        sizes = feature_sizes or {t: len(NODE_FEATURES[t]) for t in NODE_TYPES}
+        self.encoders = nn.ModuleDict({t: nn.Linear(sizes[t], hidden) for t in NODE_TYPES})
         # Stage 2: message-passing layers.
         if kind == 'rgcn':
             self.convs = nn.ModuleList([
@@ -55,8 +64,12 @@ class PlayerSetGNN(nn.Module):
                 for _ in range(layers)])
             self.self_terms = nn.ModuleList([
                 nn.ModuleDict({t: nn.Linear(hidden, hidden, bias=False) for t in NODE_TYPES}) for _ in range(layers)])
-        # Stage 3: f, shared by the real and swapped copies of every target.
-        self.head = nn.Sequential(nn.Linear(hidden, hidden), nn.ReLU(), nn.Linear(hidden, 1))
+        # Stage 3: f, shared by the real and swapped copies of every target. For readout='class'
+        # it is g, which reads both copies together and gives one logit per set score.
+        if readout == 'binary':
+            self.head = nn.Sequential(nn.Linear(hidden, hidden), nn.ReLU(), nn.Linear(hidden, 1))
+        else:
+            self.head = nn.Sequential(nn.Linear(2 * hidden, hidden), nn.ReLU(), nn.Linear(hidden, n_scores))
 
     def _paired_mask(self, x, role):
         """Dropout keep-mask for target rows, identical for each real copy and its swapped copy.
@@ -104,8 +117,16 @@ class PlayerSetGNN(nn.Module):
         return x_dict
 
     def forward(self, data):
-        """Logit of P(listed side A wins) for every target set, in graph and row order."""
+        """Logit of P(listed side A wins) for every target set, in graph and row order.
+
+        readout='class': (sets, 2 * n_scores) logits, the A-wins scores g([h, h~]) followed by
+        the B-wins scores g([h~, h]); a softmax over the row gives the class probabilities.
+        """
         role = data['target'].role
         h = self.encode(data)['target']
+        real, swapped = h[role == 0], h[role == 1]
+        if self.readout == 'class':
+            # Swapping the teams exchanges real and swapped, which exchanges the two halves.
+            return torch.cat([self.head(torch.cat([real, swapped], 1)), self.head(torch.cat([swapped, real], 1))], 1)
         # Stage 3: f(h) - f(h~), the real copy minus its swapped copy.
-        return (self.head(h[role == 0]) - self.head(h[role == 1])).squeeze(-1)
+        return (self.head(real) - self.head(swapped)).squeeze(-1)

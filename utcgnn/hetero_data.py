@@ -28,7 +28,17 @@ role == 0 and role == 1 select aligned rows.
 
 Set number is deliberately not a feature: the order sets are played in on a court is
 arbitrary. Court is a ranking band (court 1 = the four top-ranked players that day).
+
+Optional extra features (`--extra-features`), appended after the ones above:
+    player    +2  usta_ntrp (0 when the player has no rating), has_ntrp (1/0)
+    past_set  +3  8 AM temperature, relative humidity and wind speed on that set's date
+    target    +3  the same 8 AM weather on tonight's date
+The NTRP rating is one snapshot per player (mostly year-end 2025) used for every date.
+Weather sits on both set node types, so a player's embedding can relate their past results
+to the conditions they were played in, and each target carries tonight's conditions.
 """
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import torch
@@ -51,16 +61,77 @@ NODE_FEATURES = {
     'target': ['week_of_season', 'court'],
 }
 
+NTRP_FEATURES = ['usta_ntrp', 'has_ntrp']
+WEATHER_HOUR = 8  # local time (America/Los_Angeles), as in the hourly files
+WEATHER_VARIABLES = ['temperature_2m', 'relative_humidity_2m', 'wind_speed_10m']
+WEATHER_FEATURES = [f'{v}_{WEATHER_HOUR}am' for v in WEATHER_VARIABLES]
+
+
+def node_features(ntrp=False, weather=False):
+    """Feature names per node type, with the optional NTRP and weather columns appended."""
+    features = {t: list(v) for t, v in NODE_FEATURES.items()}
+    if ntrp:
+        features['player'] += NTRP_FEATURES
+    if weather:
+        features['past_set'] += WEATHER_FEATURES
+        features['target'] += WEATHER_FEATURES
+    return features
+
+
+def load_ntrp(path, player_ids):
+    """(len(player_ids), 2) array of [usta_ntrp, has_ntrp] in player_ids order.
+
+    The sheet has a title block above the table, so the header row is found by its
+    'Player ID' cell. Missing or unparseable ratings, and players absent from the file,
+    get usta_ntrp = 0 and has_ntrp = 0.
+    """
+    raw = pd.read_excel(path, header=None, dtype=object)
+    header = raw.index[raw.eq('Player ID').any(axis=1)]
+    if len(header) != 1:
+        raise ValueError(f"Expected one 'Player ID' header row in {path}")
+    table = raw.iloc[header[0] + 1:].set_axis(raw.iloc[header[0]].tolist(), axis=1)
+    if 'USTA NTRP' not in table.columns:
+        raise ValueError(f"Missing 'USTA NTRP' column in {path}")
+    table = table[table['Player ID'].notna()]
+    ids = table['Player ID'].astype(str).str.strip()
+    if ids.duplicated().any():
+        raise ValueError(f'Duplicate Player ID in {path}')
+    rating = pd.Series(pd.to_numeric(table['USTA NTRP'], errors='coerce').to_numpy(), index=ids)
+    rating = rating.reindex(player_ids)
+    has = rating.notna().to_numpy()
+    return np.column_stack([rating.fillna(0).to_numpy(), has]).astype(np.float32)
+
+
+def load_weather(directory, dates, hour=WEATHER_HOUR):
+    """DataFrame indexed by date with WEATHER_VARIABLES at `hour`:00 local time.
+
+    Reads data/la_weather_hourly/la_weather_YYYY-MM-DD.csv (written by pull_weather.py).
+    Every date must have exactly one complete row at that hour.
+    """
+    rows = {}
+    for day in sorted({pd.Timestamp(d).normalize() for d in dates}):
+        path = Path(directory) / f'la_weather_{day:%Y-%m-%d}.csv'
+        if not path.exists():
+            raise FileNotFoundError(f'No hourly weather for {day:%Y-%m-%d}: {path}')
+        hourly = pd.read_csv(path)
+        at = hourly[pd.to_datetime(hourly.time).dt.hour == hour]
+        if len(at) != 1 or at[WEATHER_VARIABLES].isna().any().any():
+            raise ValueError(f'Expected one complete {hour}:00 row in {path}')
+        rows[day] = at[WEATHER_VARIABLES].iloc[0].astype(float).to_numpy()
+    return pd.DataFrame.from_dict(rows, orient='index', columns=WEATHER_VARIABLES)
+
 
 def _edges(src, dst):
     return torch.tensor(np.stack([np.asarray(src), np.asarray(dst)]), dtype=torch.long).reshape(2, -1)
 
 
-def build_graphs(players, matches, groups):
+def build_graphs(players, matches, groups, ntrp=None, weather=None):
     """Return {split: [HeteroData per session]}, aligned one-to-one with groups[split].
 
     `groups` comes from utcgnn.experiment.split_sessions, so the sessions, labels,
     cold-start flags and player features are exactly those used by the other models.
+    Optional `ntrp` (from load_ntrp, in players order) adds player columns, and
+    `weather` (from load_weather) adds that date's weather to past-set and target nodes.
     """
     lookup = {p: i for i, p in enumerate(players.player_id.tolist())}  # same order as History
     # Iterate sessions exactly as utcgnn.data.snapshots does, so row order matches Snapshot.ids.
@@ -82,6 +153,15 @@ def build_graphs(players, matches, groups):
     court = rows.court.to_numpy().astype(float)
     labels = rows.team_a_win.to_numpy().astype(np.float32)
     ids = rows.match_id.tolist()
+    if weather is None:
+        conditions = np.zeros((len(rows), 0))
+    else:
+        conditions = weather.reindex(pd.to_datetime(rows.session).dt.normalize())[WEATHER_VARIABLES].to_numpy(float)
+        if np.isnan(conditions).any():
+            raise ValueError('Weather is missing for at least one match date')
+    if ntrp is not None and len(ntrp) != len(lookup):
+        raise ValueError('ntrp must have one row per player, in players order')
+    n_past = len(NODE_FEATURES['past_set']) + conditions.shape[1]
 
     by_session, offset = {}, 0
     for session, session_rows in sessions:
@@ -92,8 +172,8 @@ def build_graphs(players, matches, groups):
         sets = np.arange(offset)
         weeks_before = (day[now][0] - day[past]) / 7  # how long ago, from tonight's date
         g['past_set'].x = torch.tensor(np.column_stack([
-            winner_games[past], loser_games[past], weeks_before, week_of_season[past], court[past]]),
-            dtype=torch.float32).reshape(offset, len(NODE_FEATURES['past_set']))
+            winner_games[past], loser_games[past], weeks_before, week_of_season[past], court[past],
+            conditions[past]]), dtype=torch.float32).reshape(offset, n_past)
         won_src, won_dst = winners[past].reshape(-1), np.repeat(sets, 2)
         lost_src, lost_dst = losers[past].reshape(-1), np.repeat(sets, 2)
         g['player', 'won_in', 'past_set'].edge_index = _edges(won_src, won_dst)
@@ -103,7 +183,7 @@ def build_graphs(players, matches, groups):
 
         # Targets: tonight's sets, twice. Rows 0..m-1 are the real copies, m..2m-1 the
         # swapped copies. Features carry no score and no result.
-        target_x = np.column_stack([week_of_season[now], court[now]])
+        target_x = np.column_stack([week_of_season[now], court[now], conditions[now]])
         g['target'].x = torch.tensor(np.vstack([target_x, target_x]), dtype=torch.float32)
         g['target'].role = torch.cat([torch.zeros(m, dtype=torch.long), torch.ones(m, dtype=torch.long)])
         side_a, side_b = team[now, :2], team[now, 2:]
@@ -129,6 +209,8 @@ def build_graphs(players, matches, groups):
                 raise ValueError('Graph and snapshot set order differ')
             # Player features are the pre-session features already computed by History.
             g['player'].x = snapshot.x.clone()
+            if ntrp is not None:  # static per player, appended after the history features
+                g['player'].x = torch.cat([g['player'].x, torch.tensor(ntrp, dtype=torch.float32)], dim=1)
             graphs[split].append(g)
     return graphs
 

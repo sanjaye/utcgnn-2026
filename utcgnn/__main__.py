@@ -43,9 +43,15 @@ def main():
     p.add_argument('--heads',type=int,default=4,help='Attention heads for --models gat')
     p.add_argument('--dropout',type=float,default=0.1)
     p.add_argument('--device',default='auto',help="'auto' (GPU if available), 'cuda' or 'cpu'")
-    p.add_argument('--task',choices=['win','score'],default='win',
-                   help="'win' (Task 1, P(A wins)) or 'score' (Task 2, team A's share of games)")
-    p.add_argument('--output',default=None,help='Default: artifacts/hetero_<model>, or artifacts/hetero_<model>_score')
+    p.add_argument('--task',choices=['win','score','score-class'],default='win',
+                   help="'win' (Task 1, P(A wins)), 'score' (Task 2, team A's share of games) or "
+                        "'score-class' (Task 2 as 14 classes: winner and set score)")
+    p.add_argument('--extra-features',action='store_true',
+                   help='Add USTA NTRP + has_ntrp to player nodes and 8 AM weather to past-set and target nodes')
+    p.add_argument('--ntrp-file',default='data/player_usta_ratings.xlsx',help='Ratings sheet for --extra-features')
+    p.add_argument('--weather-dir',default='data/la_weather_hourly',help='Hourly weather CSVs for --extra-features')
+    p.add_argument('--output',default=None,
+                   help='Default: artifacts/hetero_<model>[_ntrp_weather], with _score or _score_class appended for Task 2')
     p.add_argument('--log',default='reports/experiments.md',help='Markdown results log to update')
     p.add_argument('--no-log',action='store_true',help='Do not update the results log')
     p = commands.add_parser('xgboost',help='XGBoost baseline on the same features and splits, tuned by CV on train')
@@ -59,6 +65,16 @@ def main():
     p.add_argument('--no-log',action='store_true',help='Do not update the results log')
     p = commands.add_parser('score-baselines',help="Task 2: constant 0.5 and logistic regression on team A's game share")
     p.add_argument('--output',default='artifacts/score_baselines')
+    p.add_argument('--log',default='reports/experiments.md',help='Markdown results log to update')
+    p.add_argument('--no-log',action='store_true',help='Do not update the results log')
+    p = commands.add_parser('score-class-baselines',
+                            help='Task 2 as 14 classes: multinomial logistic regression and XGBoost with NTRP and weather')
+    p.add_argument('--output',default='artifacts/score_class_baselines')
+    p.add_argument('--n-iter',type=int,default=60,help='XGBoost randomized-search candidates')
+    p.add_argument('--cv-folds',type=int,default=3)
+    p.add_argument('--seed',type=int,default=42)
+    p.add_argument('--ntrp-file',default='data/player_usta_ratings.xlsx')
+    p.add_argument('--weather-dir',default='data/la_weather_hourly')
     p.add_argument('--log',default='reports/experiments.md',help='Markdown results log to update')
     p.add_argument('--no-log',action='store_true',help='Do not update the results log')
     # Readable sample of the preprocessed GNN inputs (both graphs); needs PyG for the hetero part.
@@ -98,19 +114,26 @@ def main():
                 fold_audit = dict(audit,used_sets=len(subset),seasons=subset.groupby('season').size().to_dict())
                 run_experiment(players,subset,fold_audit,Path(output)/f'fold_{end}',args.epochs,args.seed,args.decoder)
     elif args.command == 'train-hetero':
-        from .hetero_experiment import run_hetero
+        from .hetero_experiment import run_hetero, variant
         command = ' '.join(['python -m utcgnn',*sys.argv[1:]])
+        ntrp = weather = None
+        if args.extra_features:
+            from .hetero_data import load_ntrp, load_weather
+            ntrp = load_ntrp(args.ntrp_file,players.player_id.tolist())
+            weather = load_weather(args.weather_dir,matches.session.unique())
+        extra = variant(ntrp,weather)[0]
         for kind in args.models:
-            suffix = '_score' if args.task == 'score' else ''
+            task = args.task.replace('-','_')
+            suffix = extra + {'win':'','score':'_score','score_class':'_score_class'}[task]
             report = run_hetero(players,matches,audit,args.output or f'artifacts/hetero_{kind}{suffix}',kind,
                                 seeds=tuple(range(args.seed,args.seed+args.seeds)),epochs=args.epochs,
                                 hidden=args.hidden,layers=args.layers,dropout=args.dropout,device=args.device,
-                                log_path=None if args.no_log else args.log,command=command,task=args.task,
-                                heads=args.heads)
-            print(json.dumps({'model':report['model'] if args.task == 'score' else f'hetero_{kind}','device':report['device'],
+                                log_path=None if args.no_log else args.log,command=command,task=task,
+                                heads=args.heads,ntrp=ntrp,weather=weather)
+            print(json.dumps({'model':report['model'],'device':report['device'],
                               'runtime_seconds':report['runtime_seconds'],
                               'selected_epochs':report['selected_epochs'],
-                              **{s:{k:v['mean'] for k,v in report['summary'][s].items()}
+                              **{s:{k:v['mean'] for k,v in report.get('class_summary',report['summary'])[s].items()}
                                  for s in ('validation','test')}},indent=2))
     elif args.command == 'xgboost' and args.task == 'score':
         from .xgboost_baseline import run_xgboost_score
@@ -136,6 +159,18 @@ def main():
         report = run_score_baselines(players,matches,audit,args.output,log_path=None if args.no_log else args.log,
                                      command=' '.join(['python -m utcgnn',*sys.argv[1:]]))
         print(json.dumps({'output':args.output,**report['rows']},indent=2))
+    elif args.command == 'score-class-baselines':
+        from .hetero_data import load_ntrp, load_weather
+        from .score_class_baselines import run_score_class_baselines
+        report = run_score_class_baselines(players,matches,audit,args.output,
+                                           load_ntrp(args.ntrp_file,players.player_id.tolist()),
+                                           load_weather(args.weather_dir,matches.session.unique()),
+                                           args.n_iter,args.cv_folds,args.seed,
+                                           log_path=None if args.no_log else args.log,
+                                           command=' '.join(['python -m utcgnn',*sys.argv[1:]]))
+        print(json.dumps({'output':args.output,'tuning':report['tuning'],
+                          **{split:{label:row[split] for label,row in report['class_rows'].items()}
+                             for split in ('validation','test')}},indent=2))
     elif args.command == 'sample-inputs':
         from .sample_inputs import export_sample
         print(json.dumps(export_sample(players,matches,args.output,args.n,args.split),indent=2))
