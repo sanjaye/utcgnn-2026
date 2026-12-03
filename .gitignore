@@ -9,5 +9,10 @@ data/sample
 data/templates
 !data/README.md
 artifacts/
+<<<<<<< HEAD
 .DS_Store
 ~*.xlsx
+=======
+outputs/
+utcgnn/outputs/
+>>>>>>> origin/agents/utcgnn-2026-project-info
