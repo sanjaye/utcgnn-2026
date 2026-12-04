@@ -9,5 +9,8 @@ data/sample
 data/templates
 !data/README.md
 artifacts/
+outputs/
+utcgnn/outputs/
+
 .DS_Store
 ~*.xlsx

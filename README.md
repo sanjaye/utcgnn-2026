@@ -42,9 +42,11 @@ Put the two inputs under `data/` (already done locally). From the repository:
 /workspace/utcgnn-venv/bin/python -m utcgnn train-hetero --task score
 /workspace/utcgnn-venv/bin/python -m utcgnn predict --date 2026-10-17 \
   --team-a P0002 P0074 --team-b P0009 P0063
-# Predict the 24 explicit matches (three pairings per court).
+# Predict all explicit matches (three pairings per court).
 /workspace/utcgnn-venv/bin/python -m utcgnn predict-day --date 2026-11-07 \
   --groups data/matchday_groups.csv
+# Add a separate exact-score prediction file without changing match predictions.
+/workspace/utcgnn-venv/bin/python -m utcgnn.score_prediction
 ```
 
 Use `.venv/bin/python` instead of the environment path when installed elsewhere.
@@ -53,15 +55,140 @@ Global input options precede the subcommand, e.g.
 The optional flagged-row sensitivity run should use its own output directory.
 
 For `predict-day`, create a CSV with the columns
-`court,pairing,team_a_1,team_a_2,team_b_1,team_b_2`, one row per match. Use
-registered player IDs; the file must contain eight courts, three matches per
-court, and 32 distinct players. Each court's three rows must cover all possible
-two-versus-two pairings for its four players. Predictions are written to
+`court,pairing,team_a_1,team_a_2,team_b_1,team_b_2`, one row per match. Players
+are divided into as many four-player courts as possible; up to three players
+may remain unassigned. The file must contain three rows per court, with each
+court's rows covering all possible two-versus-two pairings for its four players.
+Predictions are written to
 `artifacts/matchday_predictions.csv` by default, with both team win probabilities
 and each player's pseudonym and actual name from `data/players.csv`. Override
-the name registry with `--names` or the output path with `--output`. As with
-single-match prediction, the match date must be after the model-selection
-period, and only earlier match history is used.
+the name registry with `--names` or the output path with `--output`. Any
+unassigned players and their names are written to
+`artifacts/matchday_unassigned_players.csv` by default. As with single-match
+prediction, the match date must be after the model-selection period, and only
+earlier match history is used.
+
+For exact set scores, run `python -m utcgnn.score_prediction`. It reads
+`artifacts/matchday_predictions.csv`, uses matches strictly before that file's
+date to train a separate symmetry-aware scoreline classifier, and writes
+`artifacts/matchday_score_predictions.csv` plus a training summary JSON. This
+score output is separate from the win-probability file. The companion
+`artifacts/matchday_score_predictions.xlsx` workbook has a `Match predictions`
+tab and a `Player totals` tab. Player totals sum that player's team's predicted
+points across their three pairing matches and include predicted wins/losses.
+Scorelines are learned
+from historical results and currently allow 6-0 through 6-4 and 7-5 or 7-6,
+including 6-0 because it occurs in the source results. The output includes a
+most-likely score, its probability, expected team points, and winner/loser
+points.
+
+## Weekly workbook predictions and actual-results comparison
+
+Use the reusable `utcgnn.workbook` commands to prepare inputs and evaluate
+results. No date-specific Python script is needed. The workbook layout has
+headers on row 4, player names in column B, court numbers in G, individual
+set scores in I:K, and weekly games/sets won in L:M. The player table ends
+at its first blank name. Blank courts and court 0 are excluded. Each assigned
+court must contain four registered players.
+
+The following PowerShell commands reproduce the October 30 run on this Windows
+checkout. Substitute your Python interpreter on other systems.
+
+```powershell
+# 1. Convert 103026 to the existing predict-day CSV format and prepare history.
+.venv312/Scripts/python.exe -m utcgnn.workbook prepare --workbook data/UTC_Current_OCT30.xlsx --sheet 103026 --date 2026-10-30 --output artifacts/oct30_evaluation
+
+# 2. Use the existing trained R-GCN to predict winners.
+.venv312/Scripts/python.exe -m utcgnn --matches artifacts/oct30_evaluation/history.csv predict-day --date 2026-10-30 --groups artifacts/oct30_evaluation/court_pairings.csv --output artifacts/oct30_evaluation/match_predictions.csv --unassigned-output artifacts/oct30_evaluation/unassigned_players.csv
+
+# 3. Fit the score classifier on the same earlier history and predict legal scores.
+.venv312/Scripts/python.exe -m utcgnn.score_prediction --predictions artifacts/oct30_evaluation/match_predictions.csv --matches artifacts/oct30_evaluation/history.csv --output artifacts/oct30_evaluation/score_predictions.csv --report artifacts/oct30_evaluation/score_report.json --workbook artifacts/oct30_evaluation/score_predictions.xlsx
+
+# 4. Only after prediction, compare against ACTUAL_103026.
+.venv312/Scripts/python.exe -m utcgnn.workbook evaluate --workbook data/UTC_Current_OCT30.xlsx --sheet ACTUAL_103026 --date 2026-10-30 --predictions artifacts/oct30_evaluation/score_predictions.csv --output artifacts/oct30_evaluation
+```
+
+`prepare` starts with `data/morphed_matches.csv` (override with `--matches`),
+removes target-date/future rows, and adds completed date-named workbook tabs
+strictly after the latest existing history date and before the prediction date.
+It ignores `ACTUAL_*` tabs. For this run it adds 21 October 17 sets; `102326`
+has no assigned courts. The result contains 3,498 accepted historical sets
+through October 17, with the existing 41 flagged rows still excluded by the
+prediction commands. It does not replace dates already covered by the base
+history. Existing history files and the source workbook are unchanged.
+
+The R-GCN checkpoint is reused without retraining. The separate score model is
+fitted on earlier history and conditioned on the R-GCN winner. Legal scores are
+6-0 through 6-4, 7-5 and 7-6, in either team orientation. `pairing` enumerates
+the three team splits; it does not assert the actual order of play.
+
+`evaluate` reconstructs actual teams from the two players sharing each set's
+score, checks legal scores and weekly totals, and matches by court and the two
+unordered teams. This handles different set ordering, partner ordering, and
+reversed team A/B orientation. Missing/duplicate matchups or inconsistent
+results raise an error rather than silently dropping sets. Actual results
+never enter the prediction history or score-model fitting for this date.
+
+Outputs under `artifacts/oct30_evaluation/` include `court_pairings.csv`,
+`history.csv`, `match_predictions.csv`, `score_predictions.csv`, the score
+workbook, `actual_matches.csv`, `match_comparison.csv`, `player_comparison.csv`,
+`court_performance.csv`, and `performance.json`. The match comparison retains
+probabilities, predicted and actual scores, correctness, and score errors.
+The player comparison includes predicted/actual games and wins, excluding
+attendance and sit-out awards.
+
+The October 30 run predicted **19/24 winners (79.17%)**, **6/24 exact scores
+(25.00%)**, and had **1.2708 games mean absolute error per team per set**.
+Log loss was **0.4208**, Brier score **0.1407**, and ROC-AUC **0.8672**.
+These describe one session, not evidence of general superiority. See
+[the aggregate results](reports/oct30_results.md) for court breakdowns and
+metric definitions. For another week, change the workbook, lineup sheet,
+actual sheet, date, and output directory in these commands.
+
+## Partner lift
+
+Build a historical report of partnerships that outperform individual-strength
+expectations, using the same pre-session doubles Elo baseline as the experiment:
+
+```powershell
+.venv312/Scripts/python.exe -m utcgnn.partner_lift
+# Report only recent results, while retaining earlier history to initialize Elo:
+.venv312/Scripts/python.exe -m utcgnn.partner_lift --since 2026-01-01 --before 2026-10-11 --output artifacts/partner_lift_2026
+```
+
+Open `artifacts/partner_lift/report.html` to search either partner by name or ID
+and change the minimum shared-set filter. The default view requires 10 eligible
+sets together. `partner_lift.csv` contains all eligible partnerships, including
+smaller samples; `player_partners.csv` presents the same pair estimate from
+each player's perspective. `match_expectations.csv` audits every accepted set
+in the report window, its pre-date expectation, and eligibility.
+`summary.json` records settings, source counts and baseline calibration checks.
+Inputs and generated outputs remain local; no source files are changed.
+
+Raw lift is actual win rate minus expected win rate, in percentage points.
+Adjusted lift estimates a constant pair log-odds offset with a normal prior
+centered on zero (standard deviation 0.75), then converts it to probability
+lift over the pair's historical schedule. The prior shrinks sparse results
+toward zero. A symmetric calibration rescales Elo log-odds using only earlier
+eligible results (minimum 100). It chooses a scale from 0.25 to 3 in steps of
+0.025 with a normal prior centered at 1 (standard deviation 0.5). Until enough
+history exists the scale is 1. Raw Elo probabilities and scales remain in the
+audit, and raw versus calibrated Brier scores appear in the report.
+The baseline has no explicit pair effect and uses only earlier
+dates. A set enters the report only after all four players have at least 12
+earlier sets; warm-up sets still update Elo. Override with `--min-prior-sets`,
+`--min-pair-sets`, or `--prior-sd` (greater than zero, at most 2).
+Flagged source rows are excluded. The default source is
+`data/morphed_matches.csv`; use `--matches` for another compatible history.
+Names and registration come from `data/players.csv` (`--players` to override).
+
+The 95% credible intervals condition on Elo, the chosen prior, and independent
+set outcomes. They omit rating uncertainty and session dependence and do not
+correct for multiple comparisons. Interpret lift as descriptive performance
+relative to this baseline, not causal chemistry or a guaranteed future edge.
+Opposing-pair effects, player form, and rating errors can contribute. Historical
+Elo can also absorb some recurring partnership effects. Pair estimates are
+identical for both partners and should not be summed as independent evidence.
 
 ## Graph and model
 
