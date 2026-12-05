@@ -125,7 +125,7 @@ def _edges(src, dst):
     return torch.tensor(np.stack([np.asarray(src), np.asarray(dst)]), dtype=torch.long).reshape(2, -1)
 
 
-def build_graphs(players, matches, groups, ntrp=None, weather=None):
+def build_graphs(players, matches, groups, ntrp=None, weather=None, frozen=None):
     """Return {split: [HeteroData per session]}, aligned one-to-one with groups[split].
 
     `groups` comes from utcgnn.experiment.split_sessions, so the sessions, labels,
@@ -134,6 +134,12 @@ def build_graphs(players, matches, groups, ntrp=None, weather=None):
     `weather` (from load_weather) adds that date's weather to past-set and target nodes.
     """
     lookup = {p: i for i, p in enumerate(players.player_id.tolist())}  # same order as History
+    # frozen (ranking evaluation hold-outs): players with no edges to past sets, matching
+    # data.FrozenHistory; None (default) = every player keeps their edges.
+    frozen_mask = None
+    if frozen:
+        frozen_mask = np.zeros(len(lookup), dtype=bool)
+        frozen_mask[[lookup[p] for p in frozen]] = True
     # Iterate sessions exactly as utcgnn.data.snapshots does, so row order matches Snapshot.ids.
     sessions = list(matches.groupby('session', sort=True))
     rows = pd.concat([r for _, r in sessions])
@@ -176,6 +182,10 @@ def build_graphs(players, matches, groups, ntrp=None, weather=None):
             conditions[past]]), dtype=torch.float32).reshape(offset, n_past)
         won_src, won_dst = winners[past].reshape(-1), np.repeat(sets, 2)
         lost_src, lost_dst = losers[past].reshape(-1), np.repeat(sets, 2)
+        if frozen_mask is not None:  # frozen players get no edges to the sets they played
+            keep_won, keep_lost = ~frozen_mask[won_src], ~frozen_mask[lost_src]
+            won_src, won_dst = won_src[keep_won], won_dst[keep_won]
+            lost_src, lost_dst = lost_src[keep_lost], lost_dst[keep_lost]
         g['player', 'won_in', 'past_set'].edge_index = _edges(won_src, won_dst)
         g['player', 'lost_in', 'past_set'].edge_index = _edges(lost_src, lost_dst)
         g['past_set', 'won_by', 'player'].edge_index = _edges(won_dst, won_src)

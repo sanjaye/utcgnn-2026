@@ -40,6 +40,7 @@ Put the two inputs under `data/` (already done locally). From the repository:
 /workspace/utcgnn-venv/bin/python -m utcgnn score-baselines
 /workspace/utcgnn-venv/bin/python -m utcgnn xgboost --task score
 /workspace/utcgnn-venv/bin/python -m utcgnn train-hetero --task score
+/workspace/utcgnn-venv/bin/python -m utcgnn train --task score
 /workspace/utcgnn-venv/bin/python -m utcgnn predict --date 2026-10-17 \
   --team-a P0002 P0074 --team-b P0009 P0063
 # Predict all explicit matches (three pairings per court).
@@ -116,6 +117,9 @@ has no assigned courts. The result contains 3,498 accepted historical sets
 through October 17, with the existing 41 flagged rows still excluded by the
 prediction commands. It does not replace dates already covered by the base
 history. Existing history files and the source workbook are unchanged.
+Note: no games were played on October 17 (rain). The `101726` tab's results are the
+October 24 game day, and `data/morphed_matches.csv` now includes October 24 and
+October 31 under their correct dates (see `data/README.md`).
 
 The R-GCN checkpoint is reused without retraining. The separate score model is
 fitted on earlier history and conditioned on the R-GCN winner. Legal scores are
@@ -284,13 +288,20 @@ Hyperparameters are tuned by randomized search with 3-fold CV on the training se
 only, grouped by session date. Training uses swapped-team augmentation, and
 predictions average both team orders.
 
-All rows with nonempty `validation_flags` are excluded by default (41/3,518
+All rows with nonempty `validation_flags` are excluded by default (41/3,563
 in the supplied data). This deliberately conservative policy also excludes
 potentially usable sets with weekly aggregate discrepancies. Structural errors
 (unknown/duplicate players, duplicate IDs, missing fields, invalid scores/labels)
 fail validation before exclusion; `--include-flagged` never bypasses them.
 
 ## Task 2: game share and standings
+
+> **Since 2026-12-05, Task 2 is reported with the 14-class models only** (`--task score-class` for
+> `train` and `train-hetero`, and `score-class-baselines`). They are trained on class log loss, and
+> the main measure is the score error for both teams, (|E[A games] − A games| + |E[B games] − B games|) / 2,
+> which needs no set length. The share-of-games
+> models described below stay in the code but are no longer used in the reports. Results:
+> `reports/model_comparison.md`.
 
 Task 2 predicts team A's share of games in a set, `a / (a + b)`, scored by MAE in games,
 `|predicted share − share| × (a + b)`. No new architecture is used: every Task 1 model
@@ -301,6 +312,8 @@ MAE in games (`utcgnn/score.py`). `score-baselines` fits a constant 0.5 and a bi
 logistic regression on the team feature differences; `xgboost --task score` uses
 `reg:logistic` on the Task 1 XGBoost features, tuned by MAE in games with date-grouped CV;
 `train-hetero --task score` trains the same player–set R-GCN and GraphSAGE.
+`train --task score [--decoder concat|mean]` trains the player-graph R-GCN and GraphSAGE on
+the same loss over 5 seeds (`--seeds`), writing `artifacts/main[_<decoder>]_score`.
 
 `train-hetero --task score-class` treats Task 2 as 14-class classification instead: which team
 wins and with which of the 7 possible set scores (6-0, 6-1, 6-2, 6-3, 6-4, 7-5, 7-6). The graph
@@ -321,6 +334,64 @@ which removes attendance and set length). Total ρ is high even for the constant
 because attendance drives both totals. Outputs go to `artifacts/score_baselines`,
 `artifacts/xgboost_score` and `artifacts/hetero_<model>_score`, including per-split
 `*_standings.csv` files; results go to the Task 2 sections of `reports/experiments.md`.
+
+## Task 3: cold-start players
+
+The test season has no new players, so Task 3 (`utcgnn/cold_start.py`) scores every Task 1
+and Task 2 model on two other test beds:
+
+- **A. Rolling folds (real newcomers).** All models are retrained with `--through-season S`
+  for S = 2024-Jul-Dec … 2026-Jan-Jun. S becomes the test season and the season before it
+  validation.
+- **B. Simulated newcomers.** The Task 1/2 models (GNN checkpoints; baselines refit and
+  checked) are rerun on the test season with 10 random players' history erased, over 5 draws.
+
+Sets are grouped by whether a player is on their first game day (no history) or within their
+first 3 game days.
+
+```bash
+scripts/task3_rolling_folds.sh 8   # A: train all models on the 4 folds -> artifacts/task3/rolling/
+.venv/bin/python -m utcgnn task3 rolling
+.venv/bin/python -m utcgnn task3 simulate
+.venv/bin/python -m utcgnn task3 report   # reports/task3_tables.md
+```
+
+`--through-season` is off by default; the Task 1/2 runs are unaffected. Results and
+discussion are in `reports/task3_cold_start.md`.
+
+Task 2 is scored by the score error for both teams. 14-class runs saved before team B games
+were recorded get them from `utcgnn/backfill.py`, which reruns each checkpoint and must reproduce
+the saved P(A wins) and team A games: `backfill.backfill_task2(...)` for the Task 2 runs (done on
+2026-12-05); `task3 rolling` and `task3 simulate` fill in the fold and draw predictions themselves.
+
+## Ranking evaluation: players held out of training
+
+`utcgnn/ranking.py` holds out 10 test-season players per draw (5 draws, 2 from each fifth of the
+career ladder) from training entirely.
+- **Before the test season:** their sets use a frozen "ghost" ID with no history and no graph edges.
+  Those sets get the ignored label in the 14-class loss.
+- **Retraining:** each chosen Task 2 model (`ranking.MODELS`) is retrained for every draw.
+- **Ranking:** players are ranked by predicted test-season points, the expected games won per set
+  from the class probabilities.
+
+```bash
+.venv/bin/python -m utcgnn ranking run --models ps_rgcn_nw pg_sage_sum ps_rgcn [--draw N]
+.venv/bin/python -m utcgnn ranking report --models ps_rgcn_nw pg_sage_sum ps_rgcn   # reports/ranking_tables.md
+```
+
+Results: `reports/ranking_evaluation.md`.
+
+## Performance by court group
+
+`scripts/court_breakdown.py` rescores the saved Task 1, Task 2 and Task 3 predictions on the top
+(courts 1–2), middle (3–5) and bottom (6–8) courts, with the same metrics and game-day bootstrap
+(no retraining): `PYTHONPATH=. .venv/bin/python scripts/court_breakdown.py` writes
+`artifacts/court_breakdown.json` and `reports/court_breakdown.md`.
+
+`scripts/season_and_experience.py` scores the saved predictions per test-season game day and
+against experience (the fewest earlier sets among a set's players, on the Task 3 rolling folds):
+`PYTHONPATH=. .venv/bin/python scripts/season_and_experience.py` writes
+`artifacts/season_and_experience.json` and `reports/season_and_experience.md`.
 
 ## Outputs and limits
 

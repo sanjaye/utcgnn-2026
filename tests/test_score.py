@@ -89,6 +89,25 @@ class ScoreTests(unittest.TestCase):
             self.assertIn('results:score_baselines:start', text)
             self.assertIn('results:score_xgboost:start', text)
 
+    def test_player_graph_score_task(self):
+        from utcgnn.score import run_graph_score
+        p, m = fixture()
+        audit = {'policy': 'exclude_all_flagged', 'used_sets': len(m)}
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = tmp / 'log.md'
+            report = run_graph_score(p, m, audit, tmp / 'pg', epochs=3, seeds=(1, 2), decoder='mean', log_path=log)
+            self.assertEqual(report['task'], 'score')
+            self.assertEqual(set(report['rows']), {'Player-graph R-GCN (mean decoder)',
+                                                   'Player-graph GraphSAGE (mean decoder)'})
+            preds = pd.read_csv(tmp / 'pg' / 'test_predictions.csv')
+            for col in ('rgcn_seed1', 'rgcn_seed2', 'sage_seed1', 'sage_seed2'):
+                self.assertTrue(preds[col].between(0, 1).all())
+            trace = pd.read_csv(tmp / 'pg' / 'rgcn_seed1_training.csv')
+            self.assertIn('validation_mae_games', trace)
+            self.assertTrue((tmp / 'pg' / 'sage_seed2.pt').exists())
+            self.assertIn('results:score_player_graph_mean:start', log.read_text())
+
     @unittest.skipUnless(HAS_PYG, 'torch_geometric not installed')
     def test_hetero_score_task(self):
         from utcgnn.hetero_experiment import run_hetero

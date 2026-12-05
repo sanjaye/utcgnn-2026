@@ -1,5 +1,20 @@
 # October 30, 2026 predictions versus actual results
 
+> **Correction (2026-12-04).** This report has two date errors, and neither changes its numbers.
+>
+> - **Game dates.** No games were played on October 17 (rain). Tab `101726` holds the results of
+>   **October 24**, so the 21 sets described below as "through October 17" are the October 24 game
+>   day.
+> - **This session's date.** The session evaluated here (lineups in
+>   `october_30_matchday_groups.csv`) was played on **October 31**.
+>
+> The prediction inputs are unaffected. Those 21 sets were still the most recent history before
+> this session, in the same order, and the R-GCN checkpoint uses no calendar dates beyond that order.
+>
+> Both game days are now in the dataset (`data/README.md`) as part of the Task 1/2 test season. The
+> current models' results on them are in `reports/model_comparison.md`. This report evaluates the
+> earlier checkpoint (model selection through June 27, 2026) and is kept as a record of that run.
+
 The input lineups came from `UTC_Current_OCT30.xlsx`, tab `103026`. Actuals
 were read separately from `ACTUAL_103026` after the prediction files were saved.
 All 8 courts, 32 players, and 24 sets were matched by court and team membership,
@@ -8,7 +23,8 @@ scores were valid tennis set scores. Source weekly totals also reconciled.
 
 The existing R-GCN checkpoint was reused without retraining; its model-selection
 period ends June 27, 2026. Historical state used 3,498 accepted sets through
-October 17, including 21 sets imported from `101726`. Tab `102326` has no
+October 24, including the 21 October 24 sets imported from `101726`. They were
+originally dated October 17; see the correction above. Tab `102326` has no
 completed court results. The separate score classifier was fitted using the
 same earlier history and conditioned on the R-GCN predicted winner. No October
 30 outcomes or standings were used as prediction inputs.

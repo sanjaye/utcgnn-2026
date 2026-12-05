@@ -33,16 +33,19 @@ from scipy.stats import spearmanr
 from sklearn.linear_model import LogisticRegression
 
 from .data import FEATURES
-from .experiment import feature_differences, split_sessions
+from .experiment import feature_differences, probabilities, split_sessions, train_graph
 from .reporting import log_markdown
 
 MIN_SETS = 5
 METRICS = ('mae_games', 'mae_share', 'rmse_games', 'cold_mae_games', 'total_spearman', 'per_set_spearman')
 # Every Task 2 run writes a metrics.json with a 'rows' entry; the summary table reads them all.
 # Player–set GNN runs: binomial (_score) and 14-class (_score_class), with base or extra features.
+# Player-graph GNN runs (`train --task score`): one folder per decoder.
 SCORE_RUNS = ('artifacts/score_baselines', 'artifacts/xgboost_score', 'artifacts/score_class_baselines',
+              *(f'artifacts/main{"" if dec == "sum" else "_" + dec}_score' for dec in ('sum', 'concat', 'mean')),
               *(f'artifacts/hetero_{kind}{extra}_score{form}' for form in ('', '_class') for extra in ('', '_ntrp_weather')
                 for kind in ('rgcn', 'sage', 'gat')))
+PLAYER_GRAPH_LABELS = {'rgcn': 'Player-graph R-GCN', 'sage': 'Player-graph GraphSAGE'}
 
 
 def score_targets(matches, groups):
@@ -271,4 +274,76 @@ Last run: {run_at} · `{command or 'python -m utcgnn score-baselines'}` · outpu
 Logistic regression RMSE (games): validation {r['validation']['rmse_games']:.4f}, test {r['test']['rmse_games']:.4f}. Cold-start MAE (games): validation {cell(r['validation']['cold_start']['mae_games'])} (n={r['validation']['cold_start']['n']}), test {cell(r['test']['cold_start']['mae_games'])} (n={r['test']['cold_start']['n']}).
 """
         log_score(log_path, 'score_baselines', body, report)
+    return report
+
+
+def run_graph_score(players, matches, audit, output, epochs=60, seeds=(42, 43, 44, 45, 46), decoder='sum',
+                    log_path='reports/experiments.md', command=None):
+    """Task 2 with the player-graph R-GCN and GraphSAGE (utcgnn/models.py), over several seeds.
+
+    Same graph, features, decoders and online protocol as `train` (Task 1); only the loss (BCE on
+    team A's share weighted by games), the epoch choice (validation MAE in games) and the reading
+    of sigmoid(logit) as the expected share differ, as for the player–set GNNs.
+    """
+    import torch
+    out = Path(output)
+    out.mkdir(parents=True, exist_ok=True)
+    splits, groups, _ = split_sessions(players, matches)
+    targets = score_targets(matches, groups)
+    n_players = len(players)
+    by_id = matches.set_index('match_id')
+    per_session = []
+    for s in groups['train']:
+        a = by_id.loc[s.ids, 'team_a_score'].to_numpy(float)
+        games = a + by_id.loc[s.ids, 'team_b_score'].to_numpy(float)
+        per_session.append((torch.tensor(a / games, dtype=torch.float32), torch.tensor(games, dtype=torch.float32)))
+    score = {'train': per_session, 'validation': targets['validation']}
+    preds = {s: {} for s in groups}
+    results = {kind: [] for kind in PLAYER_GRAPH_LABELS}
+    selected = {kind: {} for kind in PLAYER_GRAPH_LABELS}
+    for seed in seeds:
+        for kind in PLAYER_GRAPH_LABELS:
+            model, mean, scale, best_epoch, trace = train_graph(kind, groups['train'], groups['validation'],
+                                                                epochs, seed, decoder, score)
+            selected[kind][seed] = best_epoch
+            for s, g in groups.items():
+                preds[s][f'{kind}_seed{seed}'] = probabilities(model, g, mean, scale)
+            results[kind].append({s: evaluate_score(targets[s], preds[s][f'{kind}_seed{seed}'], n_players)
+                                  for s in groups})
+            pd.DataFrame(trace).to_csv(out / f'{kind}_seed{seed}_training.csv', index=False)
+            torch.save({'state_dict': model.state_dict(), 'mean': mean, 'scale': scale, 'kind': kind,
+                        'decoder': decoder, 'task': 'score', 'player_ids': players.player_id.tolist(),
+                        'include_flagged': audit['policy'] == 'include_flagged',
+                        'selection_end': str(max(x.session for x in groups['validation']).date()),
+                        'features': FEATURES}, out / f'{kind}_seed{seed}.pt')
+    save_score_outputs(out, targets, preds, players.player_id.tolist(),
+                       standings_model=[f'{k}_seed{seeds[0]}' for k in PLAYER_GRAPH_LABELS])
+    suffix = '' if decoder == 'sum' else f' ({decoder} decoder)'
+    run_at = datetime.now().strftime('%Y-%m-%d %H:%M')
+    summary = {kind: {s: summarize([flat(r[s]) for r in runs]) for s in groups} for kind, runs in results.items()}
+    report = {**report_base(splits, audit, targets, n_players), 'model': f'player_graph_score_{decoder}',
+              'run_at': run_at, 'decoder': decoder, 'epochs': epochs, 'seeds': list(seeds),
+              'selected_epochs': selected, 'summary': summary,
+              'per_seed': {kind: [{s: flat(r[s]) for s in groups} for r in runs] for kind, runs in results.items()},
+              'rows': {PLAYER_GRAPH_LABELS[k] + suffix: v for k, v in summary.items()}}
+    (out / 'metrics.json').write_text(json.dumps(report, indent=2, allow_nan=False) + '\n')
+    if log_path:
+        epochs_text = '; '.join(f"{PLAYER_GRAPH_LABELS[k]} {', '.join(str(e) for e in v.values())}"
+                                for k, v in selected.items())
+        body = f"""
+### Task 2 player-graph GNNs, {decoder} decoder (`utcgnn/score.py`, `utcgnn/models.py`)
+
+Last run: {run_at} · `{command or 'python -m utcgnn train --task score'}` · outputs in `{out}`
+
+- **Graph and model:** the Task 1 player graph (teammate and opponent relations, the 5 pre-session player features), R-GCN and GraphSAGE with the {decoder} decoder, unchanged from Task 1. sigmoid(score(A) − score(B)) is read as team A's share of games, so share(B) = 1 − share(A).
+- **Training:** BCE with the soft label share = a / (a + b), weighted by games in the set (binomial likelihood of the games), as for the player–set GNNs. Full batch, Adam (learning rate 0.005, weight decay 0.001), up to {epochs} epochs, epoch chosen by validation MAE in games. Seeds {', '.join(map(str, seeds))}; selected epochs: {epochs_text}.
+- **Data:** {len(targets['train']['share']):,} train, {len(targets['validation']['share']):,} validation, {len(targets['test']['share']):,} test sets.
+
+Mean ± standard deviation over {len(seeds)} seeds:
+
+{score_table(report['rows'])}
+
+RMSE (games), test: {'; '.join(f"{PLAYER_GRAPH_LABELS[k]} {cell(v['test']['rmse_games'])}" for k, v in summary.items())}.
+"""
+        log_score(log_path, f'score_player_graph_{decoder}', body, report)
     return report

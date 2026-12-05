@@ -103,7 +103,11 @@ def train_one(kind, batches, seed, epochs, hidden, layers, dropout, lr, weight_d
         def loss_fn(logits):
             return torch.nn.functional.cross_entropy(logits, label)
 
+        val_mask = score.get('val_mask')  # ranking evaluation: sets with held-out players do not count
+
         def val_metric(p):
+            if val_mask is not None:
+                return class_metrics(score['validation']['label'][val_mask], p[val_mask])['class_log_loss']
             return class_metrics(score['validation']['label'], p)['class_log_loss']
     else:
         share, games = score['train']['share'], score['train']['games']

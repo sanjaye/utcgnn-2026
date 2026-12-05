@@ -37,13 +37,24 @@ def symmetric_classifier(x, y):
 
 
 def probabilities(model, sessions, mean, scale):
+    """P(team A wins) per set (binary readout), or the 14 class probabilities (readout='class')."""
     model.eval()
     with torch.no_grad():
+        if getattr(model,'readout','binary') == 'class':
+            return np.concatenate([torch.softmax(model((s.x-mean)/scale,s.relations,s.teams),-1).numpy()
+                                   for s in sessions])
         return np.concatenate([torch.sigmoid(model((s.x-mean)/scale,s.relations,s.teams)).numpy()
                                for s in sessions])
 
 
-def train_graph(kind, train, validation, epochs, seed, decoder='sum'):
+def train_graph(kind, train, validation, epochs, seed, decoder='sum', score=None):
+    """Task 1 by default. score (Task 2, see utcgnn/score.py) = {'train': [(share, games) tensors per
+    training session], 'validation': score_targets row}: the loss becomes BCE on team A's share
+    weighted by games (binomial likelihood of the games) and the epoch is chosen by validation MAE
+    in games; the logit is then read as team A's expected share.
+    score = {'kind': 'class', 'train': [label tensors per training session], 'validation': class
+    labels} (Task 2 as 14 classes, utcgnn/score_class.py): a class readout trained with
+    cross-entropy, epoch chosen by validation class log loss."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -51,34 +62,59 @@ def train_graph(kind, train, validation, epochs, seed, decoder='sum'):
     all_x = torch.cat([s.x for s in train])
     mean, scale = all_x.mean(0), all_x.std(0).clamp(min=.1)
     # decoder: 'sum' or 'concat' team embedding (see models.DECODERS).
-    model = GraphModel(kind=kind,decoder=decoder)
+    classes = score is not None and score.get('kind') == 'class'
+    model = GraphModel(kind=kind,decoder=decoder,readout='class' if classes else 'binary')
     opt = torch.optim.Adam(model.parameters(),lr=.005,weight_decay=1e-3)
     best, best_state, best_epoch = float('inf'), None, 0
     trace = []
     n = sum(len(s.y) for s in train)
     vy = np.concatenate([s.y.numpy() for s in validation])
+    if score is not None and not classes:
+        total_games = sum(float(g.sum()) for _, g in score['train'])
+        val_t = score['validation']
     for epoch in range(1,epochs+1):
         model.train()
         opt.zero_grad()
         total = 0.
-        for s in train:
-            loss = torch.nn.functional.binary_cross_entropy_with_logits(
-                model((s.x-mean)/scale,s.relations,s.teams),s.y,reduction='sum')/n
+        for i,s in enumerate(train):
+            if score is None:
+                loss = torch.nn.functional.binary_cross_entropy_with_logits(
+                    model((s.x-mean)/scale,s.relations,s.teams),s.y,reduction='sum')/n
+            elif classes:
+                loss = torch.nn.functional.cross_entropy(
+                    model((s.x-mean)/scale,s.relations,s.teams),score['train'][i],reduction='sum')/n
+            else:
+                share, games = score['train'][i]
+                loss = (torch.nn.functional.binary_cross_entropy_with_logits(
+                    model((s.x-mean)/scale,s.relations,s.teams),share,reduction='none')*games).sum()/total_games
             loss.backward()
             total += loss.item()
         opt.step()
-        val_loss = metrics(vy,probabilities(model,validation,mean,scale))['log_loss']
-        trace.append({'epoch':epoch,'train_bce':total,'validation_log_loss':val_loss})
+        p = probabilities(model,validation,mean,scale)
+        if score is None:
+            val_loss = metrics(vy,p)['log_loss']
+            trace.append({'epoch':epoch,'train_bce':total,'validation_log_loss':val_loss})
+        elif classes:
+            labels, keep = score['validation'], score.get('val_mask')
+            if keep is not None:  # ranking evaluation: sets with held-out players do not count
+                p, labels = p[keep], labels[keep]
+            picked = np.clip(p[np.arange(len(p)),labels],1e-12,1)
+            val_loss = float(-np.log(picked).mean())
+            trace.append({'epoch':epoch,'train_cross_entropy':total,'validation_class_log_loss':val_loss})
+        else:
+            val_loss = float(np.mean(np.abs(p-val_t['share'])*val_t['games']))
+            trace.append({'epoch':epoch,'train_games_bce':total,'validation_mae_games':val_loss})
         if val_loss < best:
             best, best_state, best_epoch = val_loss, copy.deepcopy(model.state_dict()), epoch
     model.load_state_dict(best_state)
     return model, mean, scale, best_epoch, trace
 
 
-def split_sessions(players, matches):
-    """Chronological season splits and their session snapshots, shared by every model."""
+def split_sessions(players, matches, frozen=None):
+    """Chronological season splits and their session snapshots, shared by every model.
+    frozen: player IDs that never accumulate history (see data.FrozenHistory)."""
     seasons = season_splits(matches)
-    sessions, history = snapshots(players,matches)
+    sessions, history = snapshots(players,matches,frozen)
     splits = {'train':seasons[:-2], 'validation':[seasons[-2]], 'test':[seasons[-1]]}
     groups = {k:[s for s in sessions if s.season in v] for k,v in splits.items()}
     return splits, groups, history

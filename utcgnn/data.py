@@ -67,6 +67,20 @@ def season_splits(matches):
     return seasons.index.tolist()
 
 
+def through_season(matches, audit, last):
+    """Keep only seasons up to and including `last` (a Task 3 rolling fold); audit records the cut."""
+    seasons = season_splits(matches)
+    if last not in seasons:
+        raise ValueError(f'Unknown season {last!r}; expected one of {seasons}')
+    kept = seasons[:seasons.index(last) + 1]
+    if len(kept) < 3:
+        raise ValueError('At least three seasons are required for train/validation/test')
+    matches = matches[matches.season.isin(kept)].reset_index(drop=True)
+    audit = dict(audit, used_sets=len(matches), through_season=last,
+                 seasons=matches.groupby('season', sort=False).size().to_dict())
+    return matches, audit
+
+
 @dataclass
 class Snapshot:
     session: pd.Timestamp
@@ -140,8 +154,48 @@ class History:
         self.elo += delta
 
 
-def snapshots(players, matches):
-    history, result = History(players), []
+class FrozenHistory(History):
+    """History in which some players never accumulate anything (ranking evaluation hold-outs).
+
+    A frozen player's sets still update their partners' and opponents' history, but the frozen
+    player keeps the no-history defaults (Elo 1500, neutral rates, no relations), and no relation
+    to or from them is counted. Their slot in a set therefore looks like a first-time player.
+    """
+    def __init__(self, players, frozen):
+        super().__init__(players)
+        self.frozen = np.zeros(len(self.ids), dtype=bool)
+        self.frozen[[self.lookup[p] for p in frozen]] = True
+
+    def update(self, rows):
+        snap = self.snapshot(rows)
+        delta = np.zeros(len(self.ids))
+        for k, (t, (_, row)) in enumerate(zip(snap.teams.numpy(), rows.iterrows())):
+            a, b = t[:2], t[2:]
+            for team, other, won, gf, ga in [(a,b,row.team_a_win,row.team_a_score,row.team_b_score),
+                                            (b,a,1-row.team_a_win,row.team_b_score,row.team_a_score)]:
+                live = team[~self.frozen[team]]
+                self.sets[live] += 1
+                self.wins[live] += won
+                self.games_for[live] += gf
+                self.games_against[live] += ga
+                u, v = team
+                if not (self.frozen[u] or self.frozen[v]):
+                    self.counts[0, u, v] += 1
+                    self.counts[0, v, u] += 1
+                for u in team:
+                    for v in other:
+                        if not (self.frozen[u] or self.frozen[v]):
+                            self.counts[1, u, v] += 1
+            change = 32 * (row.team_a_win - snap.elo[k])
+            delta[a] += change
+            delta[b] -= change
+        delta[self.frozen] = 0
+        self.elo += delta
+
+
+def snapshots(players, matches, frozen=None):
+    """frozen: player IDs whose history never accumulates (FrozenHistory); None = every player."""
+    history, result = (History(players) if not frozen else FrozenHistory(players, frozen)), []
     for _, rows in matches.groupby('session', sort=True):
         result.append(history.snapshot(rows))
         history.update(rows)

@@ -18,8 +18,10 @@ Metrics per split, from the 14 class probabilities P:
     win_*            P(A wins) = sum of the 7 A-wins probabilities, scored as in Task 1
     mae_games, ρ     the expected game share sum_k P_k * a_k / (a_k + b_k), scored with the
                      binomial Task 2 metrics (utcgnn/score.py), so rows are comparable
-    mae_team_a_games |E[team A games] - team A games|; unlike mae_games it does not use the
-                     actual number of games in the set
+    mae_score        score error, both teams (Task 2's main error): per set
+                     (|E[team A games] - team A games| + |E[team B games] - team B games|) / 2,
+                     in games per team; needs no set length
+    mae_team_a_games |E[team A games] - team A games| (and mae_team_b_games for team B)
 
 Player points: a player's points in a set are the games their team won. Each player's predicted
 points over a split are summed over the sets they played, from each date's prediction (made with
@@ -48,7 +50,7 @@ MIRROR_CLASSES = np.r_[N_SCORES:N_CLASSES, 0:N_SCORES]
 # Class indices from team A's best to worst result (decreasing A share), for the RPS.
 ORDINAL = np.r_[0:N_SCORES, N_CLASSES - 1:N_SCORES - 1:-1]
 CLASS_METRICS = ('class_log_loss', 'rps', 'class_accuracy', 'within_one', 'win_accuracy', 'win_roc_auc',
-                 'win_log_loss', 'mae_team_a_games', 'cold_class_log_loss', 'points_rho', 'points_rho_top',
+                 'win_log_loss', 'mae_score', 'mae_team_a_games', 'mae_team_b_games', 'cold_class_log_loss', 'points_rho', 'points_rho_top',
                  'points_rho_min_sets')
 
 
@@ -135,9 +137,18 @@ def evaluate_class(t, probs, n_players):
     result['class_cold_start'] = class_metrics(t['label'][cold], probs[cold])
     result['class_established'] = class_metrics(t['label'][~cold], probs[~cold])
     result['win'] = metrics(t['win'], probs[:, :N_SCORES].sum(1))
-    result['mae_team_a_games'] = float(np.mean(np.abs(probs @ A_GAMES - t['a'])))
+    result.update(games_errors(t, probs))
     result['points'] = points_metrics(t, probs, n_players)
     return result
+
+
+def games_errors(t, probs):
+    """Errors in expected games: team A, team B and the score error for both teams (their mean)."""
+    probs = np.asarray(probs, float)
+    a = np.abs(probs @ A_GAMES - t['a'])
+    b = np.abs(probs @ B_GAMES - (t['games'] - t['a']))
+    return {'mae_score': float(np.mean((a + b) / 2)), 'mae_team_a_games': float(np.mean(a)),
+            'mae_team_b_games': float(np.mean(b))}
 
 
 def flat_class(result):
@@ -146,7 +157,8 @@ def flat_class(result):
             'class_accuracy': result['class']['class_accuracy'],
             'within_one': result['class']['within_one'], 'win_accuracy': result['win']['accuracy'],
             'win_roc_auc': result['win']['roc_auc'], 'win_log_loss': result['win']['log_loss'],
-            'mae_team_a_games': result['mae_team_a_games'],
+            'mae_score': result['mae_score'], 'mae_team_a_games': result['mae_team_a_games'],
+            'mae_team_b_games': result['mae_team_b_games'],
             'cold_class_log_loss': result['class_cold_start']['class_log_loss'],
             'points_rho': result['points']['points_rho'], 'points_rho_top': result['points']['points_rho_top'],
             'points_rho_min_sets': result['points']['points_rho_min_sets']}
@@ -168,10 +180,11 @@ def summaries(per_seed, splits):
 
 
 def prediction_columns(name, probs):
-    """CSV columns for one model: P(A wins), expected share, most likely score, and the 14 probabilities."""
+    """CSV columns for one model: P(A wins), expected share, expected team A and B games, most likely
+    score, and the 14 probabilities."""
     probs = np.asarray(probs, float)
     return {f'{name}_p_a_wins': probs[:, :N_SCORES].sum(1), f'{name}_share': expected_share(probs),
-            f'{name}_top_class': [CLASS_NAMES[k] for k in probs.argmax(1)],
+            f'{name}_a_games': probs @ A_GAMES, f'{name}_b_games': probs @ B_GAMES, f'{name}_top_class': [CLASS_NAMES[k] for k in probs.argmax(1)],
             **{f'{name}_p[{c}]': probs[:, k] for k, c in enumerate(CLASS_NAMES)}}
 
 
@@ -180,7 +193,8 @@ def class_table(summary):
         return '—' if m['mean'] is None else f"{m['mean']:.4f} ± {m['std']:.4f}"
     names = [('class_log_loss', 'Class log loss'), ('rps', 'RPS (secondary)'), ('class_accuracy', 'Exact score accuracy'),
              ('within_one', 'Within one game'), ('win_accuracy', 'Win accuracy'), ('win_roc_auc', 'Win ROC-AUC'),
-             ('win_log_loss', 'Win log loss'), ('mae_team_a_games', '|E[A games] − A games|'),
+             ('win_log_loss', 'Win log loss'), ('mae_score', 'Score error, both teams (games)'),
+             ('mae_team_a_games', '|E[A games] − A games|'), ('mae_team_b_games', '|E[B games] − B games|'),
              ('points_rho', 'Points ρ, all players (expected points)'),
              ('points_rho_top', 'Points ρ, all players (most likely score)'),
              ('points_rho_min_sets', f'Points ρ, players with {MIN_SETS}+ sets (expected points)')]
@@ -209,3 +223,94 @@ def points_note(result):
     return (f"Ranking players by sets played alone gives points ρ {fmt(p['attendance_rho'])} over all "
             f"{p['players']} players and {fmt(p['attendance_rho_min_sets'])} over the {p['players_min_sets']} "
             f"with {p['min_sets']}+ sets")
+
+
+PLAYER_GRAPH_CLASS_LABELS = {'rgcn': 'Player-graph R-GCN', 'sage': 'Player-graph GraphSAGE'}
+
+
+def run_graph_score_class(players, matches, audit, output, epochs=60, seeds=(42, 43, 44, 45, 46), decoder='sum',
+                          log_path='reports/experiments.md', command=None):
+    """Task 2 as 14 classes with the player-graph R-GCN and GraphSAGE (utcgnn/models.py, readout='class').
+
+    Same graph, base features, decoders and online protocol as `train`; the readout gives the 14
+    set-score logits, trained with cross-entropy (log loss), epoch chosen by validation class log loss.
+    """
+    import json
+    from datetime import datetime
+    from pathlib import Path
+    import torch
+    from .experiment import probabilities, split_sessions, train_graph
+    from .score import report_base, save_score_outputs
+    out = Path(output)
+    out.mkdir(parents=True, exist_ok=True)
+    splits, groups, _ = split_sessions(players, matches)
+    targets = class_targets(matches, groups)
+    n_players = len(players)
+    by_id = matches.set_index('match_id')
+    per_session = [torch.tensor(class_labels(by_id.loc[s.ids, 'team_a_score'], by_id.loc[s.ids, 'team_b_score']))
+                   for s in groups['train']]
+    score = {'kind': 'class', 'train': per_session, 'validation': targets['validation']['label']}
+    probs = {s: {} for s in groups}
+    results = {k: [] for k in PLAYER_GRAPH_CLASS_LABELS}
+    selected = {k: {} for k in PLAYER_GRAPH_CLASS_LABELS}
+    for seed in seeds:
+        for kind in PLAYER_GRAPH_CLASS_LABELS:
+            model, mean, scale, best_epoch, trace = train_graph(kind, groups['train'], groups['validation'],
+                                                                epochs, seed, decoder, score)
+            selected[kind][seed] = best_epoch
+            for s, g in groups.items():
+                probs[s][f'{kind}_seed{seed}'] = probabilities(model, g, mean, scale)
+            results[kind].append({s: evaluate_class(targets[s], probs[s][f'{kind}_seed{seed}'], n_players)
+                                  for s in groups})
+            pd.DataFrame(trace).to_csv(out / f'{kind}_seed{seed}_training.csv', index=False)
+            torch.save({'state_dict': model.state_dict(), 'mean': mean, 'scale': scale, 'kind': kind,
+                        'decoder': decoder, 'task': 'score_class', 'readout': 'class',
+                        'player_ids': players.player_id.tolist(),
+                        'include_flagged': audit['policy'] == 'include_flagged',
+                        'selection_end': str(max(x.session for x in groups['validation']).date())},
+                       out / f'{kind}_seed{seed}.pt')
+    columns = {s: {} for s in groups}
+    for s in groups:
+        for kind in PLAYER_GRAPH_CLASS_LABELS:
+            names = [f'{kind}_seed{seed}' for seed in seeds]
+            for name in names:  # per seed: P(A wins), share, expected A games and top class
+                columns[s].update({k: v for k, v in prediction_columns(name, probs[s][name]).items() if '_p[' not in k})
+            probs[s][f'{kind}_seed_mean'] = np.mean([probs[s][n] for n in names], axis=0)
+            columns[s].update(prediction_columns(f'{kind}_seed_mean', probs[s][f'{kind}_seed_mean']))
+    save_score_outputs(out, targets, columns, players.player_id.tolist(),
+                       standings_model=[f'{k}_seed_mean_share' for k in PLAYER_GRAPH_CLASS_LABELS])
+    for s in groups:
+        path = out / f'{s}_predictions.csv'
+        table = pd.read_csv(path)
+        table.insert(6, 'score_class', [CLASS_NAMES[k] for k in targets[s]['label']])
+        table.to_csv(path, index=False)
+    for kind in PLAYER_GRAPH_CLASS_LABELS:
+        save_points(out, targets, probs, players.player_id.tolist(), f'{kind}_seed_mean')
+        for s in groups:  # one points file per model
+            Path(out / f'{s}_points.csv').rename(out / f'{s}_points_{kind}.csv')
+    suffix = '' if decoder == 'sum' else f' ({decoder} decoder)'
+    models = {}
+    for kind, runs in results.items():
+        summary, class_summary = summaries(runs, list(groups))
+        models[kind] = {'summary': summary, 'class_summary': class_summary,
+                        'per_seed': {str(seed): {s: flat_class(r[s]) for s in groups} for seed, r in zip(seeds, runs)}}
+    run_at = datetime.now().strftime('%Y-%m-%d %H:%M')
+    report = {**report_base(splits, audit, targets, n_players), 'formulation': '14-class',
+              'model': f'player_graph_score_class_{decoder}', 'run_at': run_at, 'decoder': decoder, 'epochs': epochs,
+              'seeds': list(seeds), 'classes': CLASS_NAMES, 'selected_epochs': selected, 'models': models,
+              'rows': {f'{PLAYER_GRAPH_CLASS_LABELS[k]}{suffix}, 14-class': v['summary'] for k, v in models.items()}}
+    (out / 'metrics.json').write_text(json.dumps(report, indent=2, allow_nan=False) + '\n')
+    if log_path:
+        from .reporting import log_markdown
+        body = f"""
+### Task 2 (14 classes) player-graph GNNs, {decoder} decoder (`utcgnn/score_class.py`, `utcgnn/models.py`)
+
+Last run: {run_at} · `{command or 'python -m utcgnn train --task score-class'}` · outputs in `{out}`
+
+- **Model:** the Task 1 player graph (base features), R-GCN and GraphSAGE with the {decoder} decoder. The readout g gives the 7 A-wins logits from [z_A ; z_B] and the 7 B-wins logits from [z_B ; z_A], then a softmax over 14, so swapping the teams mirrors every class.
+- **Training:** cross-entropy (class log loss), full batch, Adam (learning rate 0.005, weight decay 0.001), up to {epochs} epochs, epoch chosen by validation class log loss. Seeds {', '.join(map(str, seeds))}; selected epochs: {'; '.join(f"{PLAYER_GRAPH_CLASS_LABELS[k]} {', '.join(str(e) for e in v.values())}" for k, v in selected.items())}.
+
+""" + '\n\n'.join(f"**{PLAYER_GRAPH_CLASS_LABELS[k]}{suffix}**, mean ± standard deviation over {len(seeds)} seeds:\n\n"
+                   + class_table(v['class_summary']) for k, v in models.items())
+        log_markdown(log_path, f'score_class_player_graph_{decoder}', body)
+    return report

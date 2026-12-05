@@ -227,6 +227,16 @@ class ScoreClassTests(unittest.TestCase):
         probs[0, 4] = 1  # 6-4 for an actual 6-3: within one game
         self.assertAlmostEqual(class_metrics(labels, probs)['within_one'], 0.75)
 
+    def test_games_errors_for_both_teams(self):
+        from utcgnn.score_class import CLASS_NAMES, games_errors
+        probs = np.zeros((2, 14))
+        probs[0, CLASS_NAMES.index('A 6-3')] = 1        # actual A 6-3: exact
+        probs[1, CLASS_NAMES.index('B 6-2')] = 1        # actual A 7-6: A off by 5, B off by 0
+        e = games_errors({'a': np.array([6., 7.]), 'games': np.array([9., 13.])}, probs)
+        self.assertAlmostEqual(e['mae_team_a_games'], 2.5)
+        self.assertAlmostEqual(e['mae_team_b_games'], 0)
+        self.assertAlmostEqual(e['mae_score'], 1.25)
+
     def test_rps_orders_classes_by_team_a_share(self):
         from utcgnn.score_class import CLASS_NAMES, MIRROR_CLASSES, class_labels, rps
         idx = {c: k for k, c in enumerate(CLASS_NAMES)}
@@ -296,6 +306,8 @@ class ScoreClassTests(unittest.TestCase):
             self.assertEqual(probs.shape[1], 14)
             np.testing.assert_allclose(probs.sum(1), 1, rtol=1e-5)
             self.assertTrue(preds.sage_seed1_share.between(0, 1).all())
+            self.assertIn('sage_seed1_b_games', preds.columns)
+            self.assertIsNotNone(report['class_summary']['test']['mae_score']['mean'])
             self.assertIn('score_class', preds.columns)
             self.assertTrue((Path(tmp) / 'test_standings.csv').exists())
             log = (Path(tmp) / 'log.md').read_text()
