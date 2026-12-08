@@ -1,3 +1,5 @@
+"""Weekly workbooks (utcgnn/workbook.py): reading the player table, rebuilding actual sets
+regardless of set order and team orientation, and rejecting inconsistent results."""
 import unittest
 
 import openpyxl

@@ -12,6 +12,15 @@ DECODERS = ('sum', 'concat', 'mean')
 
 
 class GraphModel(nn.Module):
+    """Player-graph GNN: a 2-layer encoder over players, then a team decoder.
+
+    Encoder (`kind`): each layer computes ReLU(W_self x + sum_r W_r A_r x).
+        'rgcn'  two relations, teammate and opponent, each with its own W_r (R-GCN)
+        'sage'  one relation, the unweighted mean over all earlier partners and opponents (GraphSAGE)
+    Decoder: partners' embeddings are combined by `decoder` (see DECODERS above), then
+        readout='binary'  one logit, w^T z_A - w^T z_B (Task 1, and Task 2 as a game share)
+        readout='class'   14 logits: 7 A-wins scores, then 7 B-wins scores (Task 2, 14 classes)
+    """
     def __init__(self, features=5, hidden=16, kind='rgcn', decoder='sum', readout='binary', n_scores=7):
         super().__init__()
         if kind not in ['rgcn', 'sage']:
@@ -45,6 +54,7 @@ class GraphModel(nn.Module):
             self.class_head = nn.Sequential(nn.Linear(2*hidden,hidden),nn.ReLU(),nn.Linear(hidden,n_scores))
 
     def encode(self, x, relations):
+        """(players, features) features and (2, players, players) relations -> (players, hidden)."""
         if self.kind == 'sage':
             # Equal-weight unique neighbors; erase relation labels for comparison.
             adjacency = (relations.sum(0)>0).to(x.dtype)
@@ -73,6 +83,7 @@ class GraphModel(nn.Module):
         return torch.relu(self.pair(torch.cat([z1,z2],dim=-1)))
 
     def forward(self, x, relations, teams):
+        """Logits for each set in `teams`: (sets,) for 'binary', (sets, 14) for 'class'."""
         # teams holds player indices [A1, A2, B1, B2] per set; h is (sets, 4, d).
         h = self.encode(x,relations)[teams]
         team_a = self.team_embedding(h[:,0],h[:,1])

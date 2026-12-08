@@ -20,6 +20,7 @@ def reference_models(path, splits, audit):
 
 
 def _fmt(value):
+    """4-decimal text, or '—' for None."""
     return '—' if value is None else f'{value:.4f}'
 
 

@@ -26,6 +26,8 @@ TEAM_SLOTS = ('A', 'A', 'B', 'B')
 
 
 def export_sample(players, matches, output='data/sample_model_inputs', n=10, split='validation'):
+    """Write the inputs for the first n sets of `split`'s first game day, for both graphs, to `output`
+    (the files listed in this module's docstring)."""
     from .hetero_data import NODE_FEATURES, apply_scaling, build_graphs, fit_scaling  # needs PyG
 
     out = Path(output)

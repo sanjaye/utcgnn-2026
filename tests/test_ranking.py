@@ -1,3 +1,5 @@
+"""Ranking evaluation (utcgnn/ranking.py): points definitions, expected points, frozen (held-out)
+players in both graphs, and that ghosts exist only before the test season."""
 import importlib.util
 import unittest
 

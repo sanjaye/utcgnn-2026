@@ -1,3 +1,5 @@
+"""Exact-score prediction (utcgnn/score_prediction.py): legal scorelines, normalized and
+team-symmetric probabilities, agreement with the predicted winner, and player totals."""
 import unittest
 import tempfile
 from pathlib import Path

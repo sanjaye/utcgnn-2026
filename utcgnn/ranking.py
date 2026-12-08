@@ -180,6 +180,8 @@ def train_heldout(spec, players, matches, ghosts, out, seeds=SEEDS, ntrp_file='d
 
 
 def run_draw(players, matches, model, d, chosen, root=ROOT, seeds=SEEDS):
+    """Retrain `model` with draw d's `chosen` players held out (as ghosts) and save its test predictions
+    to <root>/<model>/draw_<d>/. Skipped if that draw is already saved with the same players."""
     out = Path(root) / model / f'draw_{d}'
     done = out / 'chosen.json'
     if done.exists() and json.loads(done.read_text())['chosen'] == chosen and (out / 'test_predictions.csv').exists():
@@ -211,6 +213,7 @@ def _probs(path, prefix=''):
 
 
 def _rho(x, y):
+    """Spearman rho, or None with fewer than 3 values or no variation."""
     x, y = np.asarray(x, float), np.asarray(y, float)
     return float(spearmanr(x, y).statistic) if len(x) > 2 and x.std() > 0 and y.std() > 0 else None
 
@@ -219,6 +222,9 @@ METRICS = ('rho_points', 'rho_per_set', 'rho_all_players', 'rank_error', 'points
 
 
 def _measures(p, actual, past, chosen, per_set=True):
+    """Ranking measures for one draw. p: predicted test-season points per player; actual: their
+    points and sets; past: points before the test season; chosen: the held-out players.
+    Rank and career-rank errors are the mean absolute difference in place among all players."""
     a = actual.loc[chosen]
     rank_all, true_rank = p.rank(ascending=False), actual.points.rank(ascending=False)
     career_pred, career_true = (past + p).rank(ascending=False), (past + actual.points).rank(ascending=False)
@@ -258,6 +264,7 @@ def evaluate(matches, plan, models, root=ROOT):
 
 
 def _summary(rows):
+    """Mean and standard deviation of each METRICS value over draws (None values skipped)."""
     out = {}
     for k in METRICS:
         v = [r[k] for r in rows if r[k] is not None]
@@ -266,6 +273,7 @@ def _summary(rows):
 
 
 def markdown(report):
+    """Markdown for reports/ranking_tables.md: the summary table, per-draw results, held-out players."""
     cell = lambda m, d=3: '—' if m['mean'] is None else f"{m['mean']:.{d}f} ± {m['std']:.{d}f}"
     head = ['| Ranking by | ρ, points (10 held-out) | ρ, points per set (10 held-out) | Rank error, held-out (of '
             f"{report['players_ranked']}) | ρ, points (all players) | Points error, held-out | Career rank error, held-out |",

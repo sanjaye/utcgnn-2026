@@ -16,7 +16,7 @@ portion of timestamp, preserving UTC's session day across timezone offsets.
 ## Game days added after October 10, 2026
 
 No games were played on October 17 (rain). Two later game days are appended to
-`morphed_matches.csv`/`.xlsx` and `morphed_data/morphed_player_matches.csv` in the
+`morphed_matches.csv` (and the copies now in `archive/data/`) in the
 `2026-Jul-Dec` season, so they fall in the test split:
 
 | Game day | Lineup (team A/B order) | Results tab | Sets |

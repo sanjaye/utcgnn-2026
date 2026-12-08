@@ -71,12 +71,14 @@ def set_inputs(matches, groups, ntrp, weather):
 
 
 def xgb_design(a, b, s):
+    """XGBoost rows: sum, min and max of each team's player features, A − B sums, then set features s."""
     def summarize(team):
         return np.concatenate([team.sum(1), team.min(1), team.max(1)], axis=1)
     return np.concatenate([summarize(a), summarize(b), a.sum(1) - b.sum(1), s], axis=1)
 
 
 def logistic_design(a, b, s):
+    """Logistic-regression rows: A − B and A + B summed player features, then set features s."""
     return np.concatenate([a.sum(1) - b.sum(1), a.sum(1) + b.sum(1), s], axis=1)
 
 
@@ -91,11 +93,16 @@ def symmetric_proba(model, design, a, b, s):
 
 
 def _number(v):
+    """A JSON-friendly int or float."""
     return int(v) if isinstance(v, (int, np.integer)) else float(v)
 
 
 def run_score_class_baselines(players, matches, audit, output, ntrp, weather, n_iter=60, cv_folds=3, seed=42,
                               log_path='reports/experiments.md', command=None):
+    """The `score-class-baselines` command (Task 2, 14 classes): multinomial logistic regression and
+    XGBoost multi:softprob on the same features, with swapped-team augmentation and symmetric
+    prediction. XGBoost is tuned by randomized search with game-day-grouped CV. Writes metrics,
+    predictions and standings to `output`."""
     out = Path(output)
     out.mkdir(parents=True, exist_ok=True)
     splits, groups, _ = split_sessions(players, matches)

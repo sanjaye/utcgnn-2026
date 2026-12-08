@@ -164,6 +164,8 @@ def _column(frame, col, task):
 
 
 def score(task, t, p):
+    """Metrics on one set group: Task 1 from P(A wins) p; Task 2 from p = (sets, 3) columns
+    (expected A games, P(A wins), expected B games), as returned by _column."""
     p = np.asarray(p, float)
     if task == 1:
         m = metrics(t['y'], p)
@@ -225,6 +227,7 @@ def blocked_bootstrap(diff, sessions, n=4000, seed=0):
 # ---------------------------------------------------------------- A. rolling folds
 
 def _read(path, columns):
+    """Read a CSV and check it has `columns`."""
     frame = pd.read_csv(path)
     missing = [c for c in columns if c not in frame]
     if missing:
@@ -261,6 +264,7 @@ def evaluate_tables(task, models, frames, groups, sessions):
 
 
 def _primary(task):
+    """Main metric: log loss for Task 1, the both-teams score error for Task 2 (lower is better)."""
     return 'log_loss' if task == 1 else 'mae_score'
 
 
@@ -318,6 +322,7 @@ def _hetero_class_probs(players, matches, run_dir, kind, extra, ntrp, weather, g
 
 
 def _class_columns(prefix, probs):
+    """Prediction-file columns derived from (sets, 14) probabilities: P(A wins), share, A and B games."""
     from .score_class import A_GAMES, B_GAMES, N_SCORES, expected_share
     return {f'{prefix}_p_a_wins': probs[:, :N_SCORES].sum(1), f'{prefix}_share': expected_share(probs),
             f'{prefix}_a_games': probs @ A_GAMES, f'{prefix}_b_games': probs @ B_GAMES}
@@ -514,6 +519,8 @@ def simulate(players, matches, audit, draws=5, n_players=10, seed=2026, root=ROO
 
 
 def _check_reproduction(players, matches, out, ntrp, weather):
+    """Rerun every saved checkpoint on unchanged data and require the saved test predictions
+    (atol 1e-5), so the simulated-newcomer runs are known to use the same models."""
     _player_graph_predictions(players, matches, out)
     _player_graph_class_predictions(players, matches, out)
     _hetero_predictions(players, matches, out, ntrp, weather)
@@ -566,6 +573,7 @@ def evaluate_simulation(players, matches, plan, season, root):
 # ---------------------------------------------------------------- Markdown tables
 
 def _cell(m, digits=4, bold=False):
+    """'mean ± std' text for a summarized metric, bold for the best row; '—' when missing."""
     if m is None or m.get('mean') is None:
         return '—'
     text = f"{m['mean']:.{digits}f}" + (f" ± {m['std']:.{digits}f}" if m.get('std') is not None else '')
@@ -573,6 +581,7 @@ def _cell(m, digits=4, bold=False):
 
 
 def _bootstrap_cell(b, task):
+    """'share of resamples where the best model wins [95% CI of the difference]', or 'best'."""
     if b is None:
         return 'best'
     unit = '' if task == 1 else ' games'
@@ -580,6 +589,7 @@ def _bootstrap_cell(b, task):
 
 
 def rolling_tables(summary):
+    """Markdown for approach A: sets and newcomers per fold, then the Task 1 and Task 2 tables."""
     lines = ['| Test season (fold) | Sets | New players | No-history sets | First-3-days sets | Established sets |',
              '| --- | ---: | ---: | ---: | ---: | ---: |']
     for fold, f in summary['folds'].items():
@@ -596,6 +606,8 @@ def rolling_tables(summary):
 
 
 def _task_table(task, rows, groups, reference=None, ref_label='Full history'):
+    """One Markdown table: each model's primary metric per set group and its bootstrap comparison
+    with the best model; `reference` adds a column (for B, the same model with full history)."""
     p = _primary(task)
     metric = 'log loss' if task == 1 else 'score error, both teams'
     head = ['Model', 'Architecture', *(['Formulation'] if task == 2 else []), 'Features', 'Seeds']
@@ -621,6 +633,7 @@ def _task_table(task, rows, groups, reference=None, ref_label='Full history'):
 
 
 def simulation_tables(summary):
+    """Markdown for approach B: the draws, then Task 1 and 2 tables with history erased vs full."""
     lines = ['| Draw | Players with erased history | No-history sets | First-3-days sets |', '| ---: | --- | ---: | ---: |']
     for d in summary['draws']:
         lines.append(f"| {d['draw']} | {', '.join(d['chosen'])} | {d['no_history_sets']} | {d['first_3_days_sets']} |")

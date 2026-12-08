@@ -1,3 +1,5 @@
+"""Partner lift (utcgnn/partner_lift.py): Elo calibration and symmetry, no same-day or future
+leakage, partner-order invariance, posterior shrinkage, and the CSV/HTML pipeline."""
 import argparse
 import json
 import tempfile

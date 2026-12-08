@@ -1,4 +1,13 @@
-"""Convert UTC weekly workbooks to CLI inputs and evaluate saved predictions."""
+"""Convert UTC weekly workbooks to CLI inputs and evaluate saved predictions.
+
+    python -m utcgnn.workbook prepare   lineup sheet -> court_pairings.csv for `predict-day`, plus
+                                        history.csv with completed workbook days added
+    python -m utcgnn.workbook evaluate  results sheet -> comparison of saved predictions with
+                                        what actually happened (match, player and court level)
+
+Sheet layout: headers on row 4, player names in column B, court in G, the three set scores in
+I:K and the week's games and sets won in L:M. Names are matched to IDs through data/players.csv.
+"""
 import argparse
 import json
 from collections import defaultdict
@@ -16,6 +25,7 @@ from .score_prediction import SCORELINES, summarize_player_points
 
 
 def name_lookup(path):
+    """Normalized name (and each listed name variant) -> player_id; ambiguous names raise."""
     names = pd.read_csv(path, keep_default_na=False)
     lookup = {}
     for row in names.itertuples():
@@ -29,6 +39,8 @@ def name_lookup(path):
 
 
 def read_courts(sheet, lookup):
+    """{court: four player records (ID, name, row, set scores, weekly totals)} from one sheet.
+    Unassigned players (blank court or court 0) are skipped."""
     rows = iter(sheet.values)
     for _ in range(3):
         next(rows)
@@ -65,6 +77,7 @@ def read_courts(sheet, lookup):
 
 
 def lineup_groups(courts):
+    """predict-day lineup rows: the three team splits (PAIRINGS) for each court."""
     records = []
     for court, rows in courts.items():
         ids = [r['player_id'] for r in rows]
@@ -76,10 +89,14 @@ def lineup_groups(courts):
 
 
 def partition(row):
+    """Order-free key for the two teams of [A1, A2, B1, B2]."""
     return tuple(sorted((tuple(sorted(row[:2])), tuple(sorted(row[2:])))))
 
 
 def actual_matches(courts, date, source, sheet):
+    """Rebuild the day's sets from per-player scores (the two players with the same score in a set
+    are partners) in the morphed_matches.csv format, winner listed as team A. Checks legal
+    scores, all three team splits per court and the weekly totals."""
     date = pd.Timestamp(date).normalize()
     records = []
     for court, players in courts.items():
@@ -118,6 +135,8 @@ def actual_matches(courts, date, source, sheet):
 
 
 def prepare(args):
+    """The `prepare` command: write court_pairings.csv and history.csv (base history before the date,
+    plus completed date-named sheets after it) and a preparation report to --output."""
     date = pd.Timestamp(args.date).normalize()
     wb = openpyxl.load_workbook(args.workbook, data_only=True)
     lookup = name_lookup(args.names)
@@ -159,6 +178,8 @@ def prepare(args):
 
 
 def compare(predictions, actuals):
+    """Match each prediction to its actual set by court and unordered teams; return per-match rows
+    and a summary (winner and exact-score accuracy, log loss, Brier, games error)."""
     actual_by_key = {}
     for row in actuals.to_dict('records'):
         key = (str(row['court']), partition([row[s] for s in SLOTS]))
@@ -204,6 +225,8 @@ def compare(predictions, actuals):
 
 
 def evaluate(args):
+    """The `evaluate` command: compare saved score predictions with an actual-results sheet and write
+    match, player and court comparisons plus performance.json to --output."""
     wb=openpyxl.load_workbook(args.workbook,data_only=True)
     actual=actual_matches(read_courts(wb[args.sheet],name_lookup(args.names)),args.date,
                           Path(args.workbook).name,args.sheet)
@@ -239,6 +262,7 @@ def evaluate(args):
 
 
 def main():
+    """Command-line entry point."""
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest='command',required=True)
     for command in ('prepare','evaluate'):

@@ -113,6 +113,8 @@ def points_metrics(t, probs, n_players, min_sets=MIN_SETS):
 
 
 def class_metrics(labels, probs):
+    """Class log loss, ranked probability score, exact-score accuracy and within-one-game rate
+    (right winner, each team's games off by at most 1) for true class labels and (sets, 14) probs."""
     labels, probs = np.asarray(labels), np.asarray(probs, float)
     if len(labels) == 0:
         return {'n': 0, 'class_log_loss': None, 'rps': None, 'class_accuracy': None, 'within_one': None}
@@ -125,6 +127,7 @@ def class_metrics(labels, probs):
 
 
 def expected_share(probs):
+    """Team A's expected share of games, sum_k P(k) * A games(k) / games(k)."""
     return np.asarray(probs, float) @ A_SHARE
 
 
@@ -189,6 +192,7 @@ def prediction_columns(name, probs):
 
 
 def class_table(summary):
+    """Markdown table of the 14-class metrics (mean ± std over seeds) for the experiments log."""
     def cell(m):
         return '—' if m['mean'] is None else f"{m['mean']:.4f} ± {m['std']:.4f}"
     names = [('class_log_loss', 'Class log loss'), ('rps', 'RPS (secondary)'), ('class_accuracy', 'Exact score accuracy'),

@@ -60,6 +60,7 @@ def resolve_device(device):
 
 
 def predict(model, batch):
+    """P(A wins) per target set, or (sets, 14) class probabilities for readout='class'."""
     model.eval()
     with torch.no_grad():
         if model.readout == 'class':
@@ -267,6 +268,7 @@ def _other_hetero_rows(report, cell):
 
 
 def _log_body(report, labels, out, command, reference_path):
+    """Markdown section for reports/experiments.md: this run's mean ± std over seeds, with reference rows."""
     cfg, summary = report['config'], report['summary']
     label = LABELS[cfg['kind']] + report.get('variant', {}).get('label', '')
 

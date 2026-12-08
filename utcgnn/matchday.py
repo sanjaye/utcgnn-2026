@@ -13,6 +13,7 @@ PAIRINGS = [
 
 
 def _partition(row):
+    """A pairing as an order-free key: the two teams, each with its players sorted."""
     return tuple(sorted((
         tuple(sorted((row.team_a_1, row.team_a_2))),
         tuple(sorted((row.team_b_1, row.team_b_2))),
@@ -20,6 +21,10 @@ def _partition(row):
 
 
 def load_matchday_groups(path, registered_ids):
+    """Read and validate a game-day lineup CSV (MATCH_COLUMNS).
+
+    Each court needs exactly 3 rows, pairings 1–3, with the same four registered players and
+    all three ways of splitting them into two teams. Raises ValueError otherwise."""
     registered_ids = set(registered_ids)
     groups = pd.read_csv(path, dtype=str, keep_default_na=False)
     missing = set(MATCH_COLUMNS) - set(groups.columns)
@@ -66,12 +71,14 @@ def load_matchday_groups(path, registered_ids):
 
 
 def unassigned_player_ids(groups, registered_ids):
+    """Registered players not on any court."""
     player_columns = ['team_a_1', 'team_a_2', 'team_b_1', 'team_b_2']
     assigned = set(groups[player_columns].to_numpy().ravel())
     return sorted(set(registered_ids) - assigned)
 
 
 def load_name_registry(path, registered_ids):
+    """player_id-indexed table of original_name and pseudonym; every registered ID must be present."""
     names = pd.read_csv(path, dtype={'player_id': str}, keep_default_na=False)
     required = {'player_id', 'original_name', 'pseudonym'}
     missing = required - set(names.columns)
@@ -90,6 +97,8 @@ def load_name_registry(path, registered_ids):
 
 
 def predict_matchday(groups, names, history, model, checkpoint, date):
+    """One row per lineup match: P(A wins), P(B wins), the predicted winner, a cold-start flag and
+    each player's ID, pseudonym and name."""
     pairings = []
     records = []
     for row in groups.itertuples(index=False):

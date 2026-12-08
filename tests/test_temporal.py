@@ -1,3 +1,6 @@
+"""Core temporal guarantees and the main pipeline: no future or same-day leakage, Elo and relations,
+team-swap symmetry of the models and XGBoost, the results log, match-day prediction, data
+validation, graph export, and a full training run with its saved artifacts."""
 import copy
 import json
 import tempfile

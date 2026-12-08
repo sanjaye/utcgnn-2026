@@ -64,10 +64,12 @@ def score_targets(matches, groups):
 
 
 def mae_games(t, pred):
+    """Mean |predicted share − actual share| × games in the set: the share-model error in games."""
     return float(np.mean(np.abs(np.asarray(pred) - t['share']) * t['games']))
 
 
 def _errors(share, games, pred):
+    """MAE in games, MAE in share and RMSE in games for one set group."""
     if len(share) == 0:
         return {'n': 0, 'mae_games': None, 'mae_share': None, 'rmse_games': None}
     err = (np.asarray(pred) - share) * games
@@ -91,12 +93,15 @@ def standings(t, pred, n_players, min_sets=MIN_SETS):
 
 
 def _spearman(x, y):
+    """Spearman rho, or None when undefined (fewer than 3 values or no variation)."""
     if len(x) < 3 or np.ptp(x) < 1e-9 or np.ptp(y) < 1e-9:
         return None  # undefined, e.g. a constant prediction gives every player the same rate
     return float(spearmanr(x, y).statistic)
 
 
 def standings_metrics(t, pred, n_players, min_sets=MIN_SETS):
+    """Spearman rho between expected and actual games won, in total and per game played,
+    over players with at least min_sets sets."""
     table = standings(t, pred, n_players, min_sets)
     r = table[table.ranked]
     return {'players': int(len(r)), 'min_sets': min_sets,
@@ -159,6 +164,7 @@ def save_score_outputs(out, targets, preds, player_ids, standings_model=None):
 
 
 def cell(v):
+    """Table text for a metric: 'mean ± std' for a seed summary, 4 decimals for a number, '—' for None."""
     if isinstance(v, dict):
         return '—' if v['mean'] is None else f"{v['mean']:.4f} ± {v['std']:.4f}"
     return '—' if v is None else f'{v:.4f}'
@@ -231,6 +237,7 @@ def share_logistic(x, a, games):
 
 
 def report_base(splits, audit, targets, n_players):
+    """Common header fields of a Task 2 metrics.json."""
     return {'task': 'score', 'splits': splits, 'audit': audit,
             'metrics_n': {s: len(t['share']) for s, t in targets.items()},
             'players_ranked': {s: standings_metrics(t, t['share'], n_players)['players'] for s, t in targets.items()}}

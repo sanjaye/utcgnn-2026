@@ -1,4 +1,16 @@
-"""Chronological model selection, prequential evaluation and auditable artifacts."""
+"""Chronological model selection, prequential evaluation and auditable artifacts.
+
+The `train` command (Task 1 on the player graph) runs run_experiment. Its building blocks are
+shared by every other model:
+    split_sessions    train / validation / test seasons and their game-day Snapshots
+    train_graph       trains one player-graph GNN; the epoch is chosen on validation
+    probabilities     model outputs per set
+    evaluate, metrics accuracy, ROC-AUC and log loss, overall and for cold-start sets
+    save_predictions  <split>_predictions.csv files
+
+Evaluation is online (prequential): weights are fixed after training, but each validation or
+test game day is predicted from a history that includes every earlier game day's results.
+"""
 import copy
 import json
 import random
@@ -15,6 +27,7 @@ from .models import GraphModel
 
 
 def metrics(y, p):
+    """n, accuracy (threshold 0.5), ROC-AUC (None if one class) and log loss of P(A wins) p."""
     y, p = np.asarray(y), np.asarray(p)
     if len(y) == 0:
         return {'n': 0, 'accuracy': None, 'roc_auc': None, 'log_loss': None}
@@ -24,12 +37,14 @@ def metrics(y, p):
 
 
 def feature_differences(snapshot):
+    """(sets, 5): team A's summed player features minus team B's (logistic baseline input)."""
     t = snapshot.teams.numpy()
     x = snapshot.x.numpy()[t]
     return x[:,:2].sum(1)-x[:,2:].sum(1)
 
 
 def symmetric_classifier(x, y):
+    """Logistic regression without intercept on team differences x, so P(A wins | x) = 1 - P(A wins | -x)."""
     # Swapped-team augmentation removes arbitrary A/B slot advantage.
     model = LogisticRegression(C=1.,fit_intercept=False,max_iter=1000)
     model.fit(np.concatenate([x,-x]),np.concatenate([y,1-y]))
@@ -48,7 +63,14 @@ def probabilities(model, sessions, mean, scale):
 
 
 def train_graph(kind, train, validation, epochs, seed, decoder='sum', score=None):
-    """Task 1 by default. score (Task 2, see utcgnn/score.py) = {'train': [(share, games) tensors per
+    """Train one player-graph GNN (kind 'rgcn' or 'sage'); return (model, mean, scale, best_epoch, trace).
+
+    Full-batch: each epoch sums the loss over every training game day and takes one Adam step
+    (lr 0.005, weight decay 0.001). Features are standardized with training-season mean and
+    scale. The weights from the epoch with the best validation score are kept; `trace` holds
+    the per-epoch losses.
+
+    Task 1 by default. score (Task 2, see utcgnn/score.py) = {'train': [(share, games) tensors per
     training session], 'validation': score_targets row}: the loss becomes BCE on team A's share
     weighted by games (binomial likelihood of the games) and the epoch is chosen by validation MAE
     in games; the logit is then read as team A's expected share.
@@ -112,6 +134,10 @@ def train_graph(kind, train, validation, epochs, seed, decoder='sum', score=None
 
 def split_sessions(players, matches, frozen=None):
     """Chronological season splits and their session snapshots, shared by every model.
+
+    Returns (splits, groups, history): splits maps 'train' / 'validation' / 'test' to season
+    names (all but the last two / the second to last / the last), groups maps them to their
+    Snapshots, and history is the state after the last game day.
     frozen: player IDs that never accumulate history (see data.FrozenHistory)."""
     seasons = season_splits(matches)
     sessions, history = snapshots(players,matches,frozen)
@@ -139,6 +165,13 @@ def save_predictions(out, groups, preds):
 
 
 def run_experiment(players, matches, audit, output, epochs=60, seed=42, decoder='sum'):
+    """The `train` command for Task 1: baselines and both player-graph GNNs, one seed.
+
+    Fits the Elo, logistic-regression ('tabular') and cumulative-games ('historical_games')
+    baselines and trains an R-GCN and a GraphSAGE with `decoder`. Writes to `output`:
+    metrics.json, <split>_predictions.csv, and per GNN a checkpoint (<kind>.pt), a training
+    trace and a player-strength table. Returns the metrics dict.
+    """
     if epochs < 1:
         raise ValueError('epochs must be positive')
     out = Path(output)

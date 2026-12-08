@@ -7,6 +7,11 @@ from .models import GraphModel
 
 
 def load_inference_context(players, matches, checkpoint_path, date, include_flagged):
+    """Load a player-graph checkpoint and the history from every game day before `date`.
+
+    Refuses a date on or before the end of the checkpoint's validation season (its weights were
+    chosen on those results) and a different player registry or flagged-row policy.
+    Returns (history, model, checkpoint)."""
     checkpoint = torch.load(checkpoint_path, map_location='cpu', weights_only=True)
     if players.player_id.tolist() != checkpoint['player_ids']:
         raise ValueError('Checkpoint player registry differs from input')
@@ -27,6 +32,7 @@ def load_inference_context(players, matches, checkpoint_path, date, include_flag
 
 
 def predict_teams(history, model, checkpoint, teams):
+    """P(team A wins) for each [A1, A2, B1, B2] list of player IDs in `teams`."""
     with torch.no_grad():
         team_indices = torch.tensor(
             [[history.lookup[player_id] for player_id in team] for team in teams],

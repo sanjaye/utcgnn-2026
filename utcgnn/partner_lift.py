@@ -87,6 +87,8 @@ def posterior_lift(probabilities, wins, prior_sd=0.75):
 
 
 def summarize_pairs(audit, names, prior_sd=0.75, min_pair_sets=10):
+    """One row per partnership over its eligible sets: wins vs Elo-expected wins, raw lift and the
+    prior-shrunk adjusted lift with a 95% interval, in percentage points."""
     records = []
     for r in audit.loc[audit.eligible].itertuples(index=False):
         for ids, p, win, margin in [
@@ -122,6 +124,7 @@ def summarize_pairs(audit, names, prior_sd=0.75, min_pair_sets=10):
 
 
 def player_view(pairs):
+    """The pair table from each player's side: one row per player and partner."""
     result = []
     for row in pairs.to_dict('records'):
         metrics = {k: v for k, v in row.items() if not k.startswith('player_')}
@@ -135,6 +138,8 @@ def player_view(pairs):
 
 
 def baseline_diagnostics(audit):
+    """Checks of the Elo expectation on eligible sets: Brier and log loss against even odds, and
+    calibration bins of winner confidence."""
     rows = audit.loc[audit.eligible]
     p, y = rows.team_a_expected_win.to_numpy(), rows.team_a_win.to_numpy()
     # Winner confidence avoids arbitrary team A/B orientation in calibration bins.
@@ -182,6 +187,7 @@ No direct game-margin expectation is fitted; game margin is descriptive only.
 
 
 def write_html(path, pairs, summary):
+    """Write the searchable partner-lift report (report.html)."""
     columns = [('player_1_name', 'Player'), ('player_2_name', 'Partner'),
                ('sets', 'Sets'), ('wins', 'Wins'), ('expected_wins', 'Expected wins'),
                ('win_rate', 'Win %'), ('expected_win_rate', 'Expected %'),
@@ -262,6 +268,7 @@ search.addEventListener('input',filter);minimum.addEventListener('change',filter
 
 
 def run(args):
+    """Compute expectations, pair lifts and diagnostics; write the CSVs, summary.json and report.html."""
     if args.min_pair_sets < 1:
         raise ValueError('min_pair_sets must be at least 1')
     players, matches, audit_info = load_data(args.players, args.matches)
@@ -295,6 +302,7 @@ def run(args):
 
 
 def main():
+    """Command-line entry point."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--players', default='data/players.csv')
     parser.add_argument('--matches', default='data/morphed_matches.csv')

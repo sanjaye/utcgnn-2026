@@ -1,4 +1,13 @@
-"""Predict exact doubles-set scores in a separate, auditable pipeline."""
+"""Predict exact doubles-set scores in a separate, auditable pipeline.
+
+Used after `predict-day`: reads its match predictions, fits a 14-scoreline multinomial logistic
+regression on the team feature differences of every set before that date, and for each match
+picks the most likely scoreline consistent with the already-predicted winner. Writes a CSV, a
+JSON training summary and a workbook with per-player totals. Run with
+`python -m utcgnn.score_prediction`.
+
+This is the game-day tool. The Task 2 models evaluated in the reports are in score_class.py.
+"""
 import argparse
 import json
 from pathlib import Path
@@ -49,11 +58,13 @@ PLAYER_TOTAL_COLUMNS = [
 
 
 def _feature_difference(features, team_ids, lookup):
+    """Team A's summed player features minus team B's, for one [A1, A2, B1, B2] list of IDs."""
     indices = [lookup[player_id] for player_id in team_ids]
     return features[indices[:2]].sum(axis=0) - features[indices[2:]].sum(axis=0)
 
 
 def _scoreline_label(team_a_score, team_b_score):
+    """Index of a (team A, team B) score in SCORELINES; ValueError for any other score."""
     try:
         return SCORELINE_INDEX[(int(team_a_score), int(team_b_score))]
     except KeyError as error:
@@ -64,6 +75,7 @@ def _scoreline_label(team_a_score, team_b_score):
 
 
 def training_examples(players, matches, prediction_date):
+    """(feature differences, scoreline labels) for every set on a game day before prediction_date."""
     history_snapshots, _ = snapshots(players, matches)
     rows_by_session = {
         session: rows.set_index('match_id')
@@ -91,6 +103,8 @@ def training_examples(players, matches, prediction_date):
 
 
 def fit_score_model(x_values, labels):
+    """Standardized multinomial logistic regression, trained on each set as listed and with the teams
+    swapped (negated features, mirrored scoreline)."""
     reverse_labels = np.asarray([FLIPPED_INDEX[label] for label in labels])
     model = make_pipeline(
         StandardScaler(),
@@ -104,6 +118,7 @@ def fit_score_model(x_values, labels):
 
 
 def predict_scoreline_probabilities(model, x_values):
+    """(sets, 14) scoreline probabilities, averaged over the listed and swapped orientations."""
     class_model = model.named_steps['logisticregression']
     classes = class_model.classes_
     forward_observed = model.predict_proba(x_values)
@@ -118,6 +133,7 @@ def predict_scoreline_probabilities(model, x_values):
 
 
 def _target_date(predictions, requested_date):
+    """The predictions file's single match date; must agree with --date when both are given."""
     if 'date' not in predictions:
         if requested_date is None:
             raise ValueError('Predictions need a date column or --date must be supplied')
@@ -132,6 +148,8 @@ def _target_date(predictions, requested_date):
 
 
 def predict_match_scores(predictions, names, history, model):
+    """Add the most likely scoreline for the predicted winner, its probability and expected points
+    per team to each row of a predict-day file. Validates the input columns and player IDs."""
     missing = set(PLAYER_ID_COLUMNS) - set(predictions.columns)
     if missing:
         raise ValueError(f'Prediction file is missing player ID columns: {sorted(missing)}')
@@ -187,6 +205,7 @@ def predict_match_scores(predictions, names, history, model):
 
 
 def summarize_player_points(predictions):
+    """Per player: court, predicted wins and losses, and predicted points over their three matches."""
     rows = []
     for row in predictions.itertuples(index=False):
         winner = row.score_predicted_winner
@@ -233,6 +252,7 @@ def summarize_player_points(predictions):
 
 
 def write_score_workbook(predictions, workbook_path):
+    """Write the 'Match predictions' and 'Player totals' sheets; return the totals."""
     totals = summarize_player_points(predictions)
     workbook_path = Path(workbook_path)
     workbook_path.parent.mkdir(parents=True, exist_ok=True)
@@ -253,6 +273,8 @@ def run_score_prediction(
     include_flagged=False,
     requested_date=None,
 ):
+    """Fit the scoreline model on sets before the predictions file's date, then write the scored
+    predictions (CSV), a JSON report and the workbook. Returns the report dict."""
     predictions = pd.read_csv(prediction_path, dtype=str, keep_default_na=False)
     date = _target_date(predictions, requested_date)
     players, matches, audit = load_data(
@@ -318,6 +340,7 @@ def run_score_prediction(
 
 
 def main():
+    """Command-line entry point."""
     parser = argparse.ArgumentParser(
         description='Predict doubles-set winning and losing points without changing match predictions'
     )

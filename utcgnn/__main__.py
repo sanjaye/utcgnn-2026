@@ -1,3 +1,21 @@
+"""Command line: `python -m utcgnn [global options] <command> [options]`.
+
+Global options (before the command): --players, --matches, --include-flagged, --through-season.
+
+    profile                data audit; --export-graph writes the graph as CSVs
+    train                  player-graph R-GCN + GraphSAGE and baselines (Task 1 by default;
+                           --task score-class for Task 2 as 14 classes; --decoder sum|concat|mean)
+    train-hetero           player–set R-GCN / GraphSAGE / GATv2 over several seeds (same --task options)
+    xgboost                XGBoost baseline (Task 1, or --task score)
+    score-baselines        Task 2 game-share baselines (older formulation)
+    score-class-baselines  Task 2 14-class logistic regression and XGBoost
+    task3                  cold-start evaluation: rolling | simulate | report
+    ranking                held-out-player ranking evaluation: run | report
+    sample-inputs          save a readable sample of the model inputs
+    predict, predict-day   win probabilities for one match or a whole game-day lineup
+
+Each command's options: `python -m utcgnn <command> --help`.
+"""
 import argparse
 import json
 import sys
@@ -20,6 +38,7 @@ from .matchday import (
 
 
 def main():
+    """Parse the command line and run one command."""
     parser = argparse.ArgumentParser(description='Session-causal UTC doubles graph modeling')
     parser.add_argument('--players',default='data/morphed_players.xlsx')
     parser.add_argument('--matches',default='data/morphed_matches.csv')

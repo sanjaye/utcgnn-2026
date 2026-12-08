@@ -1,3 +1,5 @@
+"""Task 3 (utcgnn/cold_start.py): experience counts, newcomer relabeling, rolling-fold season cuts,
+the session-blocked bootstrap and the both-teams score error."""
 import unittest
 
 import numpy as np

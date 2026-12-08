@@ -58,6 +58,7 @@ def hetero_probs(players, matches, run_dir, kind, groups, extra, ntrp, weather, 
 
 
 def _check(frame, col, values, where):
+    """Raise if a saved column exists and differs from the recomputed values by more than ATOL."""
     if col in frame and not np.allclose(frame[col].to_numpy(float), values, rtol=0, atol=ATOL):
         raise RuntimeError(f'Checkpoint inference does not reproduce {where}: {col} '
                            f'(max diff {np.abs(frame[col].to_numpy(float) - values).max():.2e})')
@@ -88,12 +89,14 @@ def add_games_columns(run_dir, kind, probs, splits):
 
 
 def _targets(run_dir, split):
+    """Actual team A games and total games per set, from a run's saved predictions file."""
     frame = pd.read_csv(Path(run_dir) / f'{split}_predictions.csv', usecols=['team_a_score', 'team_b_score'])
     a = frame.team_a_score.to_numpy(float)
     return {'a': a, 'games': a + frame.team_b_score.to_numpy(float)}
 
 
 def _summarize(values):
+    """Mean and standard deviation over seeds."""
     return {'mean': float(np.mean(values)), 'std': float(np.std(values))}
 
 
@@ -106,6 +109,7 @@ def _merge(target, errors, where):
 
 
 def refresh_player_graph_metrics(run_dir, probs_by_kind, splits):
+    """Add the games errors per seed and their summary to a player-graph run's metrics.json."""
     path = Path(run_dir) / 'metrics.json'
     report = json.loads(path.read_text())
     for kind, probs in probs_by_kind.items():
@@ -121,6 +125,7 @@ def refresh_player_graph_metrics(run_dir, probs_by_kind, splits):
 
 
 def refresh_hetero_metrics(run_dir, probs, splits):
+    """Add the games errors per seed and their summary to a player–set run's metrics.json."""
     path = Path(run_dir) / 'metrics.json'
     report = json.loads(path.read_text())
     for s in splits:

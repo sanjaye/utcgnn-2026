@@ -1,4 +1,15 @@
-"""Validate source records and construct strictly historical graph snapshots."""
+"""Validate source records and construct strictly historical graph snapshots.
+
+Everything downstream starts here:
+    load_data      reads and validates the player registry and match file, drops flagged rows
+    season_splits  orders the seasons; the last is test, the one before it validation
+    snapshots      walks the game days in order and returns, for each day, a Snapshot of the
+                   player graph built from strictly earlier days (the player-graph models' input)
+    export_graph   writes the graph as CSVs for inspection (`python -m utcgnn profile --export-graph`)
+
+The time unit is the game day (session): every set on a day is predicted from history up to the
+day before, and the day's results enter the history only after the whole day.
+"""
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
@@ -12,6 +23,14 @@ FEATURES = ['log_sets', 'smoothed_win_rate', 'game_share', 'elo_scaled', 'log_ga
 
 
 def load_data(players_path, matches_path, include_flagged=False):
+    """Read and validate the inputs; return (players, matches, audit).
+
+    Structural errors (missing columns or values, duplicate IDs, unknown players, a set without
+    four distinct players, scores that disagree with the winner) raise ValueError. Rows with a
+    nonempty `validation_flags` are dropped unless include_flagged. `matches` gains a `session`
+    column (the local calendar date of `timestamp`) and is sorted by session and match_id.
+    `audit` counts players, sets and flags, and is saved with each run's metrics.
+    """
     reader = pd.read_csv if Path(players_path).suffix.lower() == '.csv' else pd.read_excel
     players = reader(players_path, dtype={'player_id': str})
     matches = pd.read_csv(matches_path, encoding='utf-8-sig')
@@ -59,6 +78,7 @@ def load_data(players_path, matches_path, include_flagged=False):
 
 
 def season_splits(matches):
+    """Season names in date order. Needs at least three seasons that do not overlap in time."""
     seasons = matches.groupby('season').session.agg(['min', 'max']).sort_values('min')
     if len(seasons) < 3:
         raise ValueError('At least three seasons are required for train/validation/test')
@@ -83,6 +103,18 @@ def through_season(matches, audit, last):
 
 @dataclass
 class Snapshot:
+    """One game day's sets and the player graph from strictly earlier days.
+
+    session, season  the game day and its season
+    x                (players, 5) node features, FEATURES, unscaled
+    relations        (2, players, players) row-normalized teammate [0] and opponent [1] counts
+    teams            (sets, 4) player indices in SLOTS order: A1, A2, B1, B2
+    y                (sets,) 1 if team A won
+    elo              (sets,) Elo-baseline P(A wins)
+    points           (sets,) team A minus team B games won so far (games baseline input)
+    cold             (sets,) True if any of the four players has no earlier set
+    ids              the sets' match_id values
+    """
     session: pd.Timestamp
     season: str
     x: torch.Tensor
@@ -96,6 +128,11 @@ class Snapshot:
 
 
 class History:
+    """Running per-player totals, Elo and pair counts, updated one game day at a time.
+
+    A player with no sets keeps neutral defaults (Elo 1500, win and game rates 0.5), so a
+    newcomer gets defined features rather than a learned ID embedding.
+    """
     def __init__(self, players):
         self.ids = players.player_id.tolist()
         self.lookup = {p: i for i, p in enumerate(self.ids)}
@@ -108,19 +145,24 @@ class History:
         self.counts = np.zeros((2, n, n), dtype=np.float32)
 
     def features(self):
+        """(players, 5) FEATURES: log sets, smoothed win rate, smoothed game share, centered
+        Elo / 400 and log games per set. The rates use Laplace smoothing (+1 / +2)."""
         return torch.tensor(np.column_stack([
             np.log1p(self.sets), (self.wins+1)/(self.sets+2),
             (self.games_for+1)/(self.games_for+self.games_against+2),
             (self.elo-1500)/400, np.log1p(self.games_for/(self.sets+1))]), dtype=torch.float32)
 
     def relations(self):
+        """(2, players, players) adjacency for teammates [0] and opponents [1]; each row sums to 1."""
         # Count-weighted mean over earlier encounters, separately for each type.
         return torch.tensor(self.counts / np.maximum(self.counts.sum(axis=2, keepdims=True), 1))
 
     def teams(self, rows):
+        """(sets, 4) player indices for the rows' A1, A2, B1, B2."""
         return np.array([[self.lookup[p] for p in row] for row in rows[SLOTS].to_numpy()], dtype=np.int64)
 
     def snapshot(self, rows):
+        """Snapshot of one game day's rows (all from the same session) from the current history."""
         t = self.teams(rows)
         ratings = self.elo[t]
         elo = 1/(1+10**(-((ratings[:, :2].mean(1)-ratings[:, 2:].mean(1))/400)))
@@ -131,6 +173,7 @@ class History:
                         elo, points, (self.sets[t] == 0).any(1), rows.match_id.tolist())
 
     def update(self, rows):
+        """Add one game day's results: totals, teammate/opponent counts and Elo (K = 32)."""
         # Elo deltas use the same pre-session ratings for every result in a session.
         snap = self.snapshot(rows)
         delta = np.zeros(len(self.ids))
@@ -167,6 +210,7 @@ class FrozenHistory(History):
         self.frozen[[self.lookup[p] for p in frozen]] = True
 
     def update(self, rows):
+        """As History.update, skipping every total, count and Elo change of a frozen player."""
         snap = self.snapshot(rows)
         delta = np.zeros(len(self.ids))
         for k, (t, (_, row)) in enumerate(zip(snap.teams.numpy(), rows.iterrows())):
@@ -194,7 +238,11 @@ class FrozenHistory(History):
 
 
 def snapshots(players, matches, frozen=None):
-    """frozen: player IDs whose history never accumulates (FrozenHistory); None = every player."""
+    """One Snapshot per game day in date order, each built before that day's results are added.
+
+    Returns (snapshots, history), where history holds the totals after the last day.
+    frozen: player IDs whose history never accumulates (FrozenHistory); None = every player.
+    """
     history, result = (History(players) if not frozen else FrozenHistory(players, frozen)), []
     for _, rows in matches.groupby('session', sort=True):
         result.append(history.snapshot(rows))
@@ -203,7 +251,11 @@ def snapshots(players, matches, frozen=None):
 
 
 def export_graph(players, matches, directory):
-    """Lossless event grouping; no score/result is a predictive edge attribute."""
+    """Write players.csv, events.csv (one row per set), participation.csv (player -> set, side
+    A or B) and relations.csv (directed teammate/opponent edges per set) to `directory`.
+
+    Lossless event grouping; no score/result is a predictive edge attribute.
+    """
     out = Path(directory)
     out.mkdir(parents=True, exist_ok=True)
     players[['player_id', 'pseudonym']].to_csv(out/'players.csv', index=False)

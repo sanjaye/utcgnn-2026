@@ -122,6 +122,7 @@ def load_weather(directory, dates, hour=WEATHER_HOUR):
 
 
 def _edges(src, dst):
+    """(2, n) long edge_index from source and destination node indices."""
     return torch.tensor(np.stack([np.asarray(src), np.asarray(dst)]), dtype=torch.long).reshape(2, -1)
 
 

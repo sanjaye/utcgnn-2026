@@ -35,6 +35,13 @@ READOUTS = ('binary', 'class')
 
 
 class PlayerSetGNN(nn.Module):
+    """Player–set GNN: input layers, `layers` message-passing layers of `kind`, swap readout.
+
+    kind 'rgcn', 'sage' or 'gat'; hidden is the embedding size; dropout is applied between
+    message-passing layers; heads is used by 'gat' only. feature_sizes overrides the input size
+    per node type (for --extra-features). readout 'binary' gives one logit per set (Task 1, or
+    Task 2 as a game share); 'class' gives 2 * n_scores logits (Task 2, 14 classes).
+    """
     def __init__(self, kind='rgcn', hidden=32, layers=4, dropout=0.1, heads=4, feature_sizes=None,
                  readout='binary', n_scores=7):
         super().__init__()
@@ -81,6 +88,7 @@ class PlayerSetGNN(nn.Module):
         return keep / (1 - self.dropout)
 
     def _drop(self, x_dict, role):
+        """Dropout on every node type during training; targets share a mask with their swapped copy."""
         if not self.training or self.dropout == 0:
             return x_dict
         out = {t: nn.functional.dropout(x, self.dropout, True) for t, x in x_dict.items() if t != 'target'}

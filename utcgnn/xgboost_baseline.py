@@ -57,6 +57,7 @@ def team_features(snapshot):
 
 
 def design(team_a, team_b):
+    """XGBoost input rows: team A summary, team B summary, and A minus B of the summed features."""
     n = len(FEATURES)
     return np.concatenate([team_a, team_b, team_a[:, :n] - team_b[:, :n]], axis=1)
 
@@ -72,12 +73,16 @@ def symmetric_predict(model, team_a, team_b):
 
 
 def _stack(sessions):
+    """Team A and team B feature summaries for every set in `sessions`, stacked."""
     pairs = [team_features(s) for s in sessions]
     return np.concatenate([a for a, _ in pairs]), np.concatenate([b for _, b in pairs])
 
 
 def run_xgboost(players, matches, audit, output, n_iter=60, cv_folds=3, seed=42,
                 log_path='reports/experiments.md', reference_path='reports/metrics.json', command=None):
+    """The `xgboost` command (Task 1): tune by randomized search with game-day-grouped CV on the
+    training seasons, refit on all of them with swapped-team augmentation, predict every split.
+    Writes metrics.json, <split>_predictions.csv, CV results and feature importance to `output`."""
     out = Path(output)
     out.mkdir(parents=True, exist_ok=True)
     splits, groups, _ = split_sessions(players, matches)
