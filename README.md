@@ -85,12 +85,12 @@ Everything lives in `data/`. The code reads these files:
 | --- | --- |
 | `morphed_matches.csv` | **Main input.** One row per set: season, date, court, the four player IDs, score, winner, `validation_flags` |
 | `morphed_players.xlsx` | **Main input.** Player registry: `player_id`, `pseudonym` |
-| `player_usta_ratings.xlsx` | USTA NTRP rating per player (`--extra-features` only) |
+| `player_usta_ratings.xlsx` | USTA NTRP rating per player (`--extra-features` only). Masked: names replaced by pseudonyms, profile URLs removed. The models read only `Player ID` and `USTA NTRP` |
 | `la_weather_hourly/`, `la_daily_summary.csv` | Weather per game day, written by `pull_weather.py` (`--extra-features` only) |
 | `players.csv` | ID-to-name lookup, used only to label `predict-day` and `partner_lift` output |
 | `matchday_groups.csv`, `october_*_matchday_groups.csv` | Example game-day lineups for `predict-day` |
 | `UTC_Current_*.xlsx`, `UTC Current Season.xlsx` | Club weekly workbooks, the input to `utcgnn.workbook` |
-| `origdata/` | The original per-season result workbooks the morphed files were built from. They contain players' real names, so they are **not pushed**: the repository holds only the masked versions (`morphed_*`, with pseudonymous IDs) |
+| `origdata/` | The original per-season result workbooks the morphed files were built from, and the unmasked ratings sheet (`origdata/player_usta_ratings.xlsx`). They contain players' real names, so they are **not pushed**: the repository holds only the masked versions (`morphed_*` with pseudonymous IDs, and the masked ratings sheet) |
 | `sample_model_inputs/` | A readable snapshot of the model inputs, with its own README |
 
 Player names are replaced by pseudonymous IDs (`P0001` …). Rows with any `validation_flags`
